@@ -1,19 +1,37 @@
 #!/bin/bash
-# Resize the folder cover to 600x600 JPG and embed it in every track.
-# The original image is kept as <name>.orig.<ext>.
+# Prepare folder cover art for a DAC and embed it in every track.
+#
+# The DAC reads only embedded JPEG artwork of 600x600 or smaller, so:
+#   - the cover is always saved as cover.jpg (baseline, sRGB);
+#   - an image already 600x600 or smaller is never upscaled;
+#   - a small baseline sRGB JPEG is embedded untouched;
+#   - a larger image is shrunk to fit inside 600x600 (never cropped).
+# The original is backed up as <name>.orig.<ext> only when it is
+# 1000x1000 or larger. Smaller originals are overwritten.
 
 shopt -s nullglob nocaseglob extglob
 
+MAX=600
+BACKUP_MIN=1000
+
 usage() {
     cat <<'EOF'
-Usage: arruma-capas [-g] [-n] [-y] [-h]
+Usage: albumartworkfix [-g] [-n] [-y] [-h]
 
-Finds cover/front/folder (jpg, jpeg, png) in the current folder, saves a
-600x600 baseline sRGB cover.jpg, and embeds it in all mp3, flac and m4a
-files. The original image is kept as <name>.orig.<ext>.
+Finds cover/front/folder (jpg, jpeg, png) in the current folder, saves it as
+cover.jpg (baseline JPEG, sRGB, never larger than 600x600) and embeds it in
+all mp3, flac and m4a files.
+
+Image handling (nothing is ever upscaled or cropped):
+  600x600 or smaller   keep as is if it is already a baseline sRGB JPEG,
+                       otherwise convert (for example PNG) to one, same size
+  larger than 600      shrink to fit inside 600x600, keeping the aspect ratio
+
+Backup: the original is kept as <name>.orig.<ext> only if it is 1000x1000
+or larger (both sides). Smaller originals are overwritten.
 
   -g   global: also process every subfolder (recursive)
-  -n   dry run: list what would be processed, change nothing
+  -n   dry run: list what would be done, change nothing
   -y   skip the confirmation prompt in global mode
   -h   show this help
 
@@ -21,7 +39,7 @@ Safety in global mode:
   - refuses to run from / or from your home folder
   - lists the folders first and asks for confirmation (unless -y)
   - hidden folders are skipped
-  - a backup is never overwritten, so reruns keep the true original
+  - an existing backup is never overwritten
 EOF
 }
 
@@ -37,24 +55,75 @@ find_image() {
     return 1
 }
 
+# Sets: w h action  (action = keep | convert | shrink)
+plan_cover() {
+    local info fmt interlace colorspace
+    info=$(magick identify -format '%w %h %m %[interlace] %[colorspace]' \
+        "${1}" 2>/dev/null) || return 1
+    read -r w h fmt interlace colorspace <<< "$info"
+    [[ $w =~ ^[0-9]+$ && $h =~ ^[0-9]+$ ]] || return 1
+
+    if (( w <= MAX && h <= MAX )); then
+        if [[ $fmt == JPEG && $interlace == None && $colorspace == sRGB ]]; then
+            action=keep
+        else
+            action=convert
+        fi
+    else
+        action=shrink
+    fi
+}
+
+# make_cover IMAGE ACTION  ->  writes .cover_tmp.jpg
+make_cover() {
+    local img=$1 action=$2
+    local flat=( -background white -alpha remove -alpha off )
+    local out=( -colorspace sRGB -strip -interlace none )
+
+    case $action in
+        keep)
+            cp -- "$img" ".cover_tmp.jpg"
+            ;;
+        convert)
+            magick "${img}" "${flat[@]}" "${out[@]}" -quality 95 ".cover_tmp.jpg"
+            ;;
+        shrink)
+            magick "${img}" "${flat[@]}" -resize "${MAX}x${MAX}>" \
+                "${out[@]}" -quality 90 ".cover_tmp.jpg"
+            ;;
+    esac
+}
+
 process_dir() {
     local img audios audio tmp ext base backup ok=0
+    local w h action want_backup=0 note
+
     img=$(find_image) || return 0
     audios=( *.@(mp3|flac|m4a) )
     (( ${#audios[@]} )) || return 0
 
+    if ! plan_cover "$img"; then
+        echo "error: cannot read image $PWD/$img" >&2
+        return 1
+    fi
+
+    (( w >= BACKUP_MIN && h >= BACKUP_MIN )) && want_backup=1
+    note="no backup"
+    (( want_backup )) && note="backup"
+
     if (( dry )); then
-        echo "would process: $PWD ($img, ${#audios[@]} tracks)"
+        echo "would process: $PWD ($img ${w}x${h}, $action, $note, ${#audios[@]} tracks)"
         return 0
     fi
 
     ext="${img##*.}"
     base="${img%.*}"
     backup="$base.orig.$ext"
-    [[ -e $backup ]] || cp -p -- "$img" "$backup"
+    if (( want_backup )) && [[ ! -e $backup ]]; then
+        cp -p -- "$img" "$backup"
+    fi
 
-    if ! magick "${img}" -resize 600x600^ -gravity center -extent 600x600 \
-            -colorspace sRGB -strip -interlace none -quality 90 ".cover_tmp.jpg"; then
+    if ! make_cover "$img" "$action"; then
         echo "error: image conversion failed in $PWD" >&2
         rm -f -- ".cover_tmp.jpg"
         return 1
@@ -78,7 +147,7 @@ process_dir() {
         fi
     done
 
-    echo "$PWD: $ok/${#audios[@]} tracks"
+    echo "$PWD: ${w}x${h} $action, $note, $ok/${#audios[@]} tracks"
     (( ok == ${#audios[@]} ))
 }
 
@@ -120,6 +189,7 @@ if (( ! dry && ! yes )); then
     dry=1 run_all
     read -r -p "Process these folders? [y/N] " answer
     [[ $answer == [yY] ]] || { echo "cancelled"; exit 1; }
+    dry=0
 fi
 
 run_all

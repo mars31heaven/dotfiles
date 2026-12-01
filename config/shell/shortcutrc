@@ -16,5 +16,6 @@ alias \
     cf="cd ~/.config && ls" \
     ca="cd ~/.cache && ls" \
     M="cd /mnt && ls" \
-    T="cd /tmp" \
-    aee="cd ~/Documents/audio_edit_recordings"
+    T="cd /tmp && ls" \
+    aee="cd ~/Documents/audio_edit_recordings && ls" \
+    dw="cd ~/Documents/Work && ls"
