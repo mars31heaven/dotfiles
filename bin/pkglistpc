@@ -1,0 +1,8 @@
+#!/bin/sh
+# Refresh the installer's package lists from the current system.
+set -eu
+out="${1:-$HOME/.dotfiles/packages}"
+mkdir -p "$out"
+pacman -Qqen > "$out/repo-pc.txt"
+pacman -Qqem > "$out/aur-pc.txt"
+echo "Wrote $out/repo-pc.txt and $out/aur-pc.txt"

@@ -1,7 +1,25 @@
 #!/bin/sh
+# Record system audio (default output) to a 24-bit FLAC in $HOME.
+# Stop with Ctrl+C. Requires parecord (libpulse) and pactl.
 
-ffmpeg \
-    -f pulse \
-    -i "$(pactl get-default-sink).monitor" \
-    -c:a flac \
-    "$HOME/system-audio-$(date '+%y%m%d-%H%M-%S').flac"
+set -eu
+
+monitor="$(pactl get-default-sink).monitor"
+
+# Capture at the sink's native rate and channel count (no resampling).
+spec=$(pactl list short sources | awk -v n="$monitor" '$2 == n { print $5, $6 }')
+channels=${spec%% *}; channels=${channels%ch}
+rate=${spec##* };     rate=${rate%Hz}
+case $channels in ''|*[!0-9]*) channels=2 ;; esac
+case $rate in ''|*[!0-9]*) rate=48000 ;; esac
+
+output="$HOME/system-audio-$(date '+%y%m%d-%H%M-%S').flac"
+echo "Recording to $output (Ctrl+C to stop)"
+
+exec parecord \
+    --device="$monitor" \
+    --format=s24le \
+    --rate="$rate" \
+    --channels="$channels" \
+    --file-format=flac \
+    "$output"
