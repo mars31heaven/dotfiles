@@ -4,92 +4,41 @@
 #
 # Run as the normal user:   ./install
 # Expects the repository at ~/.dotfiles.
-# Arch uses systemd, Artix uses runit.
+# The PC is Arch or Artix; the laptop is always Artix.
 #
-# TO UPDATE LATER (only the top of this file normally changes):
-#   - new package        -> add it to a PKGS_* or AUR_PKGS list
-#   - new config symlink -> add a line to a LINKS_* list
-#   - new service        -> SYSTEMD_* lists, or RUNIT_PKGS_* lists
+# TO UPDATE LATER:
+#   - packages      -> edit packages/repo-<machine>.txt and aur-<machine>.txt
+#                      (regenerate with bin/pkglist)
+#   - new symlink   -> add a line to a LINKS_* list
+#   - new service   -> SYSTEMD_* lists, or the PKGS_ARTIX_* / RUNIT_* lists
 # ============================================================
 
-set -e
+set -euo pipefail
 
 DOTFILES="$HOME/.dotfiles"
+SRC_DIR="$HOME/.local/src"
+BIN_DIR="$HOME/.local/bin"
+SHARE_DIR="$HOME/.local/share"
 
 # ============================================================
 # 1. PACKAGE LISTS
+#
+# The repo and AUR packages live in packages/*.txt, one per machine
+# and per kind. Only init-specific packages stay here, because they
+# depend on the init system rather than on the machine.
 # ============================================================
 
-# Both machines, both distributions.
-PKGS_COMMON=(
-    7zip autotiling base base-devel bat bc bluetui bluez bluez-utils
-    brightnessctl chafa cliphist cups cups-pk-helper efibootmgr exiv2
-    expac eza fastfetch fatsort fd foot fuzzel fzf gdu git grim
-    gst-plugin-pipewire gvfs gvfs-mtp highlight imagemagick jq
-    kdeconnect keepassxc lf libjpeg-turbo libpulse libreoffice-still
-    libretro-core-info libretro-genesis-plus-gx libretro-mgba
-    libretro-overlays libretro-snes9x libva-utils mako man-db
-    mediainfo mkinitcpio moreutils mpv mpv-mpris neovim newsboat
-    nicotine+ nmap noto-fonts noto-fonts-cjk noto-fonts-emoji ntfs-3g
-    odt2txt openssh otf-font-awesome otf-hermit pamixer pass
-    pipewire pipewire-alsa pipewire-jack pipewire-pulse playerctl
-    python-adblock python-pykeepass qutebrowser reaper retroarch
-    retroarch-assets-ozone ripgrep rsync scrcpy slurp smartmontools
-    sshfs sudo sway swaybg swappy swayidle swayimg swaylock syncthing
-    system-config-printer tmux torbrowser-launcher translate-shell
-    tree ttf-dejavu ttf-liberation ufw unrar unzip urlscan w3m waybar
-    wdisplays wf-recorder wget wiremix wireplumber wl-clipboard wlopm
-    wlsunset wmenu woff2-font-awesome wtype xdg-utils xorg-xwayland
-    yt-dlp zathura zathura-pdf-mupdf zip zoxide zsh zsh-autosuggestions
-    zsh-completions zsh-history-substring-search zsh-syntax-highlighting
-)
-
-# Desktop PC (AMD).
-PKGS_PC=(
-    amd-ucode btop calibre cdrtools chromium csound figlet gimp
-    kdenlive mpc mpd mpd-mpris mpdscribble nano networkmanager
-    pavucontrol pfetch-rs python-docx python-matplotlib python-mpd2
-    python-openpyxl python-pandas python-pedalboard python-pip
-    python-pipx python-pydbus python-soundfile python-xlrd
-    qbittorrent reapack rmpc sox systemctl-tui thunderbird typst
-    virtualbox virtualbox-guest-iso vulkan-radeon webkit2gtk-4.1
-    wpa_supplicant xf86-video-amdgpu xf86-video-ati ydotool
-)
-
-# Arch only, both machines (an Artix base install chooses its own kernel).
-PKGS_ARCH=(linux-zen linux-zen-headers linux-firmware)
-
-# Laptop (Intel).
-PKGS_LAPTOP=(
-    batsignal bluez-plugins cropgui dhcpcd intel-ucode iwd pcmanfm
-)
-
-# Arch laptop only (Artix deliberately skips power management).
-PKGS_ARCH_LAPTOP=(cpupower powertop thermald tlp tlp-rdw)
-
-# Artix only: runit service definitions, common to both machines.
+# Artix only: runit service definitions.
 PKGS_ARTIX=(bluez-runit cups-runit ufw-runit rsm)
 PKGS_ARTIX_LAPTOP=(dhcpcd-runit iwd-runit)
 
-# AUR (yay also accepts repo packages). One by one, so a failure
-# does not stop the rest.
-AUR_PKGS=(
-    batdoc-bin duckstation-qt-bin fsearch google-chrome htop-vim mdcat
-    nvimpager pass-import pmount puddletag task-spooler timr-bin
-    waterfox-bin wayclip zapzap
-)
-
 # ============================================================
 # 2. SERVICES
-#
-# PC networking: NetworkManager. It is enabled, but the installer
-# never restarts it, so the connection does not drop.
 # ============================================================
 
 SYSTEMD_NOW_COMMON=(bluetooth.service cups.service)
-SYSTEMD_NOW_LAPTOP=(dhcpcd.service iwd.service)
-SYSTEMD_KEEP_PC=(NetworkManager.service)
 SYSTEMD_ENABLE=(ufw.service)
+SYSTEMD_KEEP_PC=(NetworkManager.service)
 
 # systemd user services, PC only
 SYSTEMD_USER_PC=(mpd.service)
@@ -160,12 +109,12 @@ info()    { printf '\033[1;34m==> %s\033[0m\n' "$1"; }
 success() { printf '\033[1;32m==> %s\033[0m\n' "$1"; }
 error()   { printf '\033[1;31m==> %s\033[0m\n' "$1" >&2; }
 
-# A wrong symlink is replaced; a real file or directory is moved aside.
-link() {
-    local src="$DOTFILES/$1" dst="$HOME/$2"
+# Replace a symlink or back up a real file, then link src -> dst.
+link_one() {
+    local src="$1" dst="$2"
 
     if [ ! -e "$src" ]; then
-        error "Missing in the repository, skipped: $1"
+        error "Missing, skipped: $src"
         return 0
     fi
 
@@ -175,18 +124,68 @@ link() {
         [ "$(readlink "$dst")" = "$src" ] && return 0
         rm "$dst"
     elif [ -e "$dst" ]; then
-        mv "$dst" "$dst.bak.$(date +%s)"
-        info "Backed up existing $2"
+        mv "$dst" "$dst.bak.$(date +%s%N)"
+        info "Backed up existing $dst"
     fi
 
     ln -s "$src" "$dst"
 }
+
+# src inside the repository
+link() { link_one "$DOTFILES/$1" "$HOME/$2"; }
+
+# absolute src (cloned repositories)
+link_abs() { link_one "$1" "$2"; }
 
 link_all() {
     local entry
     for entry in "$@"; do
         entry="${entry//@MACHINE@/$MACHINE}"
         link "${entry%%:*}" "${entry#*:}"
+    done
+}
+
+# Clone a repository, or fast-forward it if it is already there.
+clone_or_pull() {
+    local url="$1" dir="$2"
+    if [ -d "$dir/.git" ]; then
+        info "Updating ${dir##*/}"
+        git -C "$dir" pull --ff-only || error "Could not update $dir"
+    else
+        info "Cloning ${url##*/}"
+        git clone "$url" "$dir"
+    fi
+}
+
+# Personal data repository: clone only if the folder is missing or empty,
+# so local changes are never overwritten.
+clone_data() {
+    local url="$1" dir="$2"
+    if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
+        info "Already present, left as is: ${dir/#$HOME/~}"
+    else
+        info "Cloning ${url##*/}"
+        git clone "$url" "$dir"
+    fi
+}
+
+# Read a package list: one package per line, blank and # lines ignored.
+read_pkgs() {
+    grep -vE '^[[:space:]]*(#|$)' "$DOTFILES/packages/$1" | tr -d '\r'
+}
+
+# Print only names that exist in the sync databases, so one stale entry
+# cannot abort the whole pacman transaction.
+available() {
+    local -A have=()
+    local pkg
+    while read -r pkg; do have["$pkg"]=1; done < <(pacman -Slq)
+    for pkg in "$@"; do
+        if [[ -n "${have[$pkg]:-}" ]]; then
+            printf '%s\n' "$pkg"
+        else
+            printf 'Skipping (not in the repos): %s\n' "$pkg" >&2
+        fi
     done
 }
 
@@ -208,9 +207,9 @@ enable_runit_service() {
         return 1
     fi
 
-    if [ ! -e "/run/runit/service/$svc" ]; then
+    if [ ! -e "/run/runit/service/$svc" ] && [ ! -L "/run/runit/service/$svc" ]; then
         info "Enabling runit service: $svc"
-        sudo ln -s "/etc/runit/sv/$svc" "/run/runit/service/$svc"
+        sudo ln -sfn "/etc/runit/sv/$svc" "/run/runit/service/$svc"
     fi
 }
 
@@ -245,6 +244,16 @@ if ! sudo -v 2>/dev/null; then
     error "  EDITOR=nvim visudo   # uncomment %wheel ALL=(ALL:ALL) ALL"
     exit 1
 fi
+
+# Keep the sudo timestamp alive while the long steps run, so a package
+# build cannot stall on a password prompt.
+( while true; do
+      sudo -n true 2>/dev/null || exit 0
+      sleep 60
+      kill -0 "$$" 2>/dev/null || exit 0
+  done ) &
+SUDO_KEEPALIVE=$!
+trap 'kill "$SUDO_KEEPALIVE" 2>/dev/null || true' EXIT
 
 if ! id -nG "$USER" | tr ' ' '\n' | grep -qx wheel; then
     sudo usermod -aG wheel "$USER"
@@ -299,7 +308,7 @@ sudo sed -i \
     /etc/pacman.conf
 
 # Artix has no access to Arch's repositories by default. Every package
-# below must exist on both, so enable Arch's extra and multilib first.
+# in the lists must exist on both, so enable Arch's extra and multilib.
 # See https://wiki.artixlinux.org/Main/Repositories
 if [ "$DISTRO" = "artix" ] && ! grep -q '^\[extra\]' /etc/pacman.conf; then
 
@@ -327,13 +336,22 @@ fi
 printf '\nSelect installation type:\n  1) Laptop\n  2) Desktop PC\n\n'
 
 while true; do
-    read -r -p "Choice [1-2]: " INSTALL_TYPE
+    if ! read -r -p "Choice [1-2]: " INSTALL_TYPE; then
+        error "No input received. Aborting."
+        exit 1
+    fi
     case "$INSTALL_TYPE" in
         1) LAPTOP=true;  MACHINE="laptop"; break ;;
         2) LAPTOP=false; MACHINE="pc";     break ;;
         *) echo "Please enter 1 or 2." ;;
     esac
 done
+
+# The laptop is Artix only.
+if [ "$LAPTOP" = true ] && [ "$DISTRO" != "artix" ]; then
+    error "The laptop installs with Artix only (detected: $DISTRO)."
+    exit 1
+fi
 
 # Laptop = Intel, desktop = AMD. Safety check.
 CPU_VENDOR="$(lscpu | awk -F: '/Vendor ID:/ {gsub(/^[ \t]+/, "", $2); print $2}')"
@@ -350,29 +368,38 @@ fi
 
 # ============================================================
 # 8. PACKAGES
+#
+# Lists come from packages/*.txt, generated with bin/pkglist:
+#   repo-<machine>.txt   pacman -Qqen
+#   aur-<machine>.txt    pacman -Qqem
 # ============================================================
+
+if [ "$LAPTOP" = true ]; then
+    REPO_LIST="repo-laptop.txt"
+    AUR_LIST="aur-laptop.txt"
+else
+    REPO_LIST="repo-pc.txt"
+    AUR_LIST="aur-pc.txt"
+fi
+
+for list in "$REPO_LIST" "$AUR_LIST"; do
+    if [ ! -f "$DOTFILES/packages/$list" ]; then
+        error "Missing package list: packages/$list"
+        exit 1
+    fi
+done
 
 info "Installing packages from the official repositories"
 
-PKGS=("${PKGS_COMMON[@]}")
-
-if [ "$LAPTOP" = true ]; then
-    PKGS+=("${PKGS_LAPTOP[@]}")
-    [ "$DISTRO" = "arch" ] && PKGS+=("${PKGS_ARCH_LAPTOP[@]}")
-else
-    PKGS+=("${PKGS_PC[@]}")
-fi
-
-if [ "$DISTRO" = "arch" ]; then
-    PKGS+=("${PKGS_ARCH[@]}")
-fi
+mapfile -t PKGS < <(read_pkgs "$REPO_LIST")
 
 if [ "$DISTRO" = "artix" ]; then
     PKGS+=("${PKGS_ARTIX[@]}")
     [ "$LAPTOP" = true ] && PKGS+=("${PKGS_ARTIX_LAPTOP[@]}")
 fi
 
-sudo pacman -S --needed "${PKGS[@]}"
+mapfile -t PKGS < <(available "${PKGS[@]}")
+[ "${#PKGS[@]}" -gt 0 ] && sudo pacman -S --needed "${PKGS[@]}"
 
 if ! command -v yay >/dev/null 2>&1; then
     info "Installing yay"
@@ -384,8 +411,9 @@ fi
 
 info "Installing packages from the AUR"
 
+mapfile -t AUR < <(read_pkgs "$AUR_LIST")
 AUR_FAILED=()
-for pkg in "${AUR_PKGS[@]}"; do
+for pkg in "${AUR[@]}"; do
     yay -S --needed --noconfirm "$pkg" || {
         error "Failed to install AUR package: $pkg"
         AUR_FAILED+=("$pkg")
@@ -408,7 +436,6 @@ SYSTEMD_NOW=("${SYSTEMD_NOW_COMMON[@]}")
 RUNIT_PKGS=("${RUNIT_PKGS_COMMON[@]}")
 
 if [ "$LAPTOP" = true ]; then
-    SYSTEMD_NOW+=("${SYSTEMD_NOW_LAPTOP[@]}")
     RUNIT_PKGS+=("${RUNIT_PKGS_LAPTOP[@]}")
 fi
 
@@ -434,7 +461,7 @@ else
     info "Enabling runit services"
 
     for pkg in "${RUNIT_PKGS[@]}"; do
-        enable_runit_service "$pkg"
+        enable_runit_service "$pkg" || error "Could not enable the service from $pkg"
     done
 
 fi
@@ -474,7 +501,7 @@ sudo ufw --force enable
 sudo ufw reload
 
 # ============================================================
-# 12. SYSTEMD-JOURNALD (Arch only)
+# 12. SYSTEMD-JOURNALD
 # ============================================================
 
 if [ "$INIT" = "systemd" ]; then
@@ -526,9 +553,10 @@ mkdir -p "$HOME/.local/share/password-store" "$HOME/.local/share/gnupg"
 chmod 700 "$HOME/.local/share/password-store" "$HOME/.local/share/gnupg"
 
 if [ "$LAPTOP" = false ]; then
-    # mpdscribble state (its config, with credentials, stays local);
-    # librefm.journal belongs to librefmscrobbler.
-    mkdir -p "$HOME/.local/cache" "$HOME/.local/share/mpdscribble"
+    # mpdscribble config (with credentials) stays local; librefm.journal
+    # belongs to librefmscrobbler. The mpdscribble data folder itself is
+    # cloned in section 15.
+    mkdir -p "$HOME/.local/cache"
     touch "$HOME/.local/cache/librefm.journal"
 
     # MPD runs as a user service (needs a normal login session).
@@ -552,50 +580,29 @@ info "Changing the login shell to Zsh"
 chsh -s "$(command -v zsh)" "$USER"
 
 # ============================================================
-# 15. ARCH LAPTOP: POWER MANAGEMENT
+# 15. EXTERNAL REPOSITORIES
+#
+# Tools live in ~/.local/src and are linked into ~/.local/bin.
+# Personal data repositories are cloned into ~/.local/share.
 # ============================================================
 
-if [ "$LAPTOP" = true ] && [ "$DISTRO" = "arch" ]; then
+info "Cloning tools into ~/.local/src"
+mkdir -p "$SRC_DIR" "$BIN_DIR"
 
-    info "Configuring TLP and thermald"
+for repo in albumlog lastfm audioedit; do
+    clone_or_pull "https://github.com/mars31heaven/$repo" "$SRC_DIR/$repo"
+done
 
-    sudo systemctl enable tlp.service
+link_abs "$SRC_DIR/albumlog/albumlog.py"   "$BIN_DIR/albumlog"
+link_abs "$SRC_DIR/lastfm/lastfm.py"       "$BIN_DIR/lastfm"
+link_abs "$SRC_DIR/audioedit/audioedit.py" "$BIN_DIR/audioedit"
 
-    # power-profiles-daemon must not run next to TLP.
-    if systemctl list-unit-files | grep -q '^power-profiles-daemon.service'; then
-        sudo systemctl disable --now power-profiles-daemon.service || true
-    fi
+info "Cloning personal data repositories into ~/.local/share"
 
-    # No USB autosuspend for the M-Audio Fast Track Pro.
-    sudo mkdir -p /etc/tlp.d
-    sudo tee /etc/tlp.d/10-audio.conf >/dev/null <<'EOF'
-USB_DENYLIST="0763:2012"
-EOF
-    sudo tlp start
+clone_data "https://github.com/mars31heaven/albumlog.m" "$SHARE_DIR/albumlog"
 
-    sudo systemctl enable --now thermald.service
-
-    # Powertop stays installed for manual use, not as a service.
-    sudo systemctl disable --now powertop.service 2>/dev/null || true
-
-    # Block only the Bluetooth radio; bluetooth.service keeps running.
-    sudo tee /etc/systemd/system/bluetooth-block.service >/dev/null <<'EOF'
-[Unit]
-Description=Block Bluetooth radio
-After=bluetooth.service
-Wants=bluetooth.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/rfkill block bluetooth
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-    sudo systemctl daemon-reload
-    sudo systemctl enable bluetooth-block.service
+if [ "$LAPTOP" = false ]; then
+    clone_data "https://github.com/mars31heaven/mpdscribble.m" "$SHARE_DIR/mpdscribble"
 fi
 
 # ============================================================
@@ -607,7 +614,7 @@ fi
 # starts only on demand.
 # ============================================================
 
-if [ "$LAPTOP" = true ] && [ "$DISTRO" = "artix" ]; then
+if [ "$LAPTOP" = true ]; then
 
     if ! id -nG "$USER" | tr ' ' '\n' | grep -qx video; then
         sudo usermod -aG video "$USER"
@@ -637,10 +644,6 @@ if [ "$INIT" = "systemd" ]; then
     for unit in "${SYSTEMD_NOW[@]}"; do
         sudo systemctl restart "$unit"
     done
-
-    if [ "$LAPTOP" = true ] && [ "$DISTRO" = "arch" ]; then
-        sudo systemctl start bluetooth-block.service
-    fi
 
 else
 

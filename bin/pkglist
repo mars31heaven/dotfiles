@@ -1,0 +1,27 @@
+#!/bin/sh
+# Refresh the installer's package lists for this machine.
+# Machine is detected the same way install does: CPU vendor.
+#   Intel -> laptop      AMD -> pc
+# Writes packages/repo-<machine>.txt and packages/aur-<machine>.txt.
+
+set -eu
+
+out="${1:-$HOME/.dotfiles/packages}"
+
+vendor=$(lscpu | awk -F: '/Vendor ID:/ {gsub(/^[ \t]+/, "", $2); print $2}')
+
+case "$vendor" in
+    GenuineIntel) machine=laptop ;;
+    AuthenticAMD) machine=pc ;;
+    *)
+        echo "Unknown CPU vendor: ${vendor:-empty}" >&2
+        echo "Extend the case in ${0##*/} to handle it." >&2
+        exit 1
+        ;;
+esac
+
+mkdir -p "$out"
+pacman -Qqen > "$out/repo-$machine.txt"
+pacman -Qqem > "$out/aur-$machine.txt"
+
+echo "Wrote $out/repo-$machine.txt and $out/aur-$machine.txt"
