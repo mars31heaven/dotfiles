@@ -1,0 +1,16 @@
+batdoc-bin
+cropgui
+duckstation-qt-bin
+fast-bin
+htop-vim
+igscraper
+mdcat
+nvimpager
+pass-import
+pmount
+puddletag
+task-spooler
+timr-bin
+wayclip
+yay-bin
+zapzap
