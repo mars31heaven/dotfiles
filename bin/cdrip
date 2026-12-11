@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+DEV=/dev/sr0
+DEST="$HOME/Music"
+LOG="$DEST/_rip_logs"
+CONFIRM=1        # 1 = ask to confirm metadata, 0 = automatic (uses the first match)
+mkdir -p "$LOG"
+
+media_present() {
+    udevadm info -q property "$DEV" 2>/dev/null | grep -q '^ID_CDROM_MEDIA=1'
+}
+audio_tracks() {
+    udevadm info -q property "$DEV" 2>/dev/null \
+        | sed -n 's/^ID_CDROM_MEDIA_TRACK_COUNT_AUDIO=//p'
+}
+
+while true; do
+    echo; echo "=== Insert an audio CD in $DEV ==="
+    until media_present; do sleep 3; done
+    sleep 5   # let the drive spin up and udev update
+
+    NTRACKS=$(audio_tracks)
+    if [ -z "$NTRACKS" ]; then
+        echo "Not an audio disc. Ejecting."
+        eject "$DEV"; sleep 5; continue
+    fi
+
+    STAMP=$(date +%Y%m%d_%H%M%S)
+    echo "Disc: $NTRACKS audio tracks"
+
+    # --- Metadata lookup ---
+    whipper cd -d "$DEV" info 2>&1 | tee "$LOG/$STAMP.info.txt"
+    mapfile -t RELS < <(sed -n 's/^Release *: *//p' "$LOG/$STAMP.info.txt")
+
+    RELID=""
+    if [ ${#RELS[@]} -eq 0 ]; then
+        echo ">> No MusicBrainz match found."
+    elif [ ${#RELS[@]} -eq 1 ]; then
+        RELID=${RELS}
+        if [ "$CONFIRM" = 1 ]; then
+            read -r -p "Does the release above match the disc? [y/N] " ANS
+            [[ "$ANS" =~ ^[Yy]$ ]] || RELID=""
+        fi
+    else
+        if [ "$CONFIRM" = 1 ]; then
+            echo; echo "${#RELS[@]} matching releases:"
+            awk '
+                /^Artist/  {sub(/^Artist *: */,"");  a=$0}
+                /^Title/   {sub(/^Title *: */,"");   t=$0}
+                /^Country/ {sub(/^Country *: */,""); c=$0}
+                /^Release/ {sub(/^Release *: */,""); n++; printf "  [%d] %s - %s (%s) %s\n", n, a, t, c, $0; c=""}
+            ' "$LOG/$STAMP.info.txt"
+            read -r -p "Enter the number of the correct release, or 0 for none: " N
+            if [[ "$N" =~ ^[0-9]+$ ]] && [ "$N" -ge 1 ] && [ "$N" -le ${#RELS[@]} ]; then
+                RELID=${RELS[$((N-1))]}
+            fi
+        else
+            RELID=${RELS}
+        fi
+    fi
+
+    OUTDIR="$DEST"
+    EXTRA=()
+    if [ -n "$RELID" ]; then
+        EXTRA=(-R "$RELID")
+    else
+        OUTDIR="$DEST/_unmatched/$STAMP"
+        EXTRA=(-U)
+        mkdir -p "$OUTDIR"
+        echo "$STAMP - ripped without verified metadata -> $OUTDIR" | tee -a "$LOG/_problems.txt"
+    fi
+
+    # --- Rip ---
+    touch "$LOG/.start"
+    whipper -e never cd -d "$DEV" rip \
+        -O "$OUTDIR" \
+        --track-template '%A - %d/%t. %a - %n' \
+        --disc-template  '%A - %d/%A - %d' \
+        -r 5 -k -C embed \
+        "${EXTRA[@]}" \
+        2>&1 | tee "$LOG/$STAMP.rip.txt"
+    RC=${PIPESTATUS}
+
+    # --- Result check ---
+    RIPLOG=$(find "$OUTDIR" -maxdepth 2 -name '*.log' -newer "$LOG/.start" 2>/dev/null | head -n1)
+    if [ $RC -ne 0 ]; then
+        echo "$STAMP - whipper exit $RC" | tee -a "$LOG/_problems.txt"
+    elif [ -n "$RIPLOG" ] && grep -qi 'no errors occurred' "$RIPLOG"; then
+        echo "OK: $(basename "$(dirname "$RIPLOG")")"
+        grep -i 'accurately ripped\|not accurately\|not present in AccurateRip' "$RIPLOG" | sort | uniq -c
+    else
+        echo "$STAMP - finished, but check the whipper log ($RIPLOG)" | tee -a "$LOG/_problems.txt"
+    fi
+
+    eject "$DEV"
+    while media_present; do sleep 3; done   # wait for the disc to be removed
+    sleep 3
+done

@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Top tracks and artists from an mpdscribble scrobble log, as boxed tables.
+
+Reads the plain-text log written by mpdscribble's [file] scrobbler, one
+scrobble per line:
+
+    2026-11-24T19:18:57-0300 Ethan Chambers - Tape Reel Music for Computer
+
+No network, no API key, no third-party packages. Read-only.
+"""
+
+import argparse
+import os
+import shutil
+import sys
+import time
+import unicodedata
+from collections import Counter
+from datetime import datetime, timedelta
+
+FIRST_YEAR = 2002
+SEP = " - "
+
+CONFIG = os.path.expanduser("~/.config/sfm/config")
+DEFAULT_LOGS = [
+    os.path.expanduser("~/.local/state/mpdscribble/sfm.log"),
+    os.path.expanduser("~/.local/state/mpdscribble/mpdscribble.log"),
+    "/var/log/mpdscribble/mpdscribble.log",
+]
+
+PERIODS = {
+    "7day":    (timedelta(days=7),   "last 7 days"),
+    "1month":  (timedelta(days=30),  "last 30 days"),
+    "3month":  (timedelta(days=90),  "last 3 months"),
+    "12month": (timedelta(days=365), "last 12 months"),
+}
+
+HELP_EPILOG = """\
+log:
+  Reads mpdscribble's [file] scrobbler log, one line per scrobble:
+
+      2026-11-24T19:18:57-0300 Artist - Track Title
+
+  Point the script at it with --log, the MPDSCRIBBLE_LOG variable, or a
+  config file. If none of those is set it tries the usual locations:
+
+      ~/.local/state/mpdscribble/sfm.log
+      ~/.local/state/mpdscribble/mpdscribble.log
+      /var/log/mpdscribble/mpdscribble.log
+
+  config file (~/.config/sfm/config):
+      log=/absolute/path/to/sfm.log
+
+periods:
+  -w   last 7 days
+  -m   last 30 days
+  -q   last 3 months
+  -y   last 12 months (rolling, counted back from today)
+  -a   all time (as far back as the log goes)
+  -c   calendar year, 1 January to 31 December (current year by default,
+       or pass a year, e.g. -c 2024). Uses local time.
+
+  Only one period can be used at a time. Each period view shows boxes
+  titled "Top tracks" and "Top artists". Plain "sfm" shows the
+  latest sfm instead, without titles or ranks.
+
+sections (use together with a period):
+  -t   top tracks only
+  -r   top artists only
+
+combine them, for example -t -r. Without any, both are shown.
+
+examples:
+  sfm            latest 10 sfm
+  sfm -n 20      latest 20 sfm
+  sfm -w         top tracks and artists, last 7 days
+  sfm -a         top tracks and artists, all time
+  sfm -c         top tracks and artists, this calendar year
+  sfm -c 2024    top tracks and artists, calendar year 2024
+  sfm -m -t      top tracks, last 30 days
+  sfm -y -r -n 50
+                       top 50 artists, last 12 months
+"""
+
+
+def read_config():
+    values = {}
+    if not os.path.isfile(CONFIG):
+        return values
+    with open(CONFIG) as f:
+        for line in f:
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                values[k.strip()] = v.strip()
+    return values
+
+
+def find_log(cli_log):
+    if cli_log:
+        return os.path.expanduser(cli_log)
+    env = os.environ.get("MPDSCRIBBLE_LOG")
+    if env:
+        return os.path.expanduser(env)
+    cfg = read_config()
+    if cfg.get("log"):
+        return os.path.expanduser(cfg["log"])
+    for path in DEFAULT_LOGS:
+        if os.path.isfile(path):
+            return path
+    sys.exit("no scrobble log found (use --log PATH, MPDSCRIBBLE_LOG or a config file)")
+
+
+def parse_time(token):
+    """Parse an ISO-8601 token, with or without offset, into local time."""
+    if token.endswith("Z"):
+        token = token[:-1] + "+0000"
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%d %H:%M:%S"):
+        try:
+            when = datetime.strptime(token, fmt)
+        except ValueError:
+            continue
+        if when.tzinfo is None:
+            when = when.astimezone()  # assume local time
+        else:
+            when = when.astimezone()  # convert to local time
+        return when
+    return None
+
+
+def load(path):
+    """Parse the log into a time-sorted list of (when, artist, title)."""
+    entries = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            token, sep, rest = line.partition(" ")
+            if not sep:
+                continue
+            when = parse_time(token)
+            if when is None or SEP not in rest:
+                continue
+            artist, title = rest.split(SEP, 1)
+            artist, title = artist.strip(), title.strip()
+            if artist and title:
+                entries.append((when, artist, title))
+    entries.sort(key=lambda e: e[0])
+    return entries
+
+
+def window(period, year):
+    """Return (start, end, label) for the requested period."""
+    now = datetime.now().astimezone()
+    if year is not None:
+        this_year = now.year
+        if not FIRST_YEAR <= year <= this_year:
+            sys.exit(f"year must be between {FIRST_YEAR} and {this_year}")
+        start = now.replace(year=year, month=1, day=1,
+                            hour=0, minute=0, second=0, microsecond=0)
+        end = start.replace(year=year + 1)
+        return start, min(end, now), f"calendar year {year}"
+    if period == "overall":
+        return None, now, "all time (log)"
+    delta, label = PERIODS[period]
+    return now - delta, now, label
+
+
+def count(entries, start, end):
+    tracks, artists = Counter(), Counter()
+    for when, artist, title in entries:
+        if when > end or (start is not None and when < start):
+            continue
+        artists[artist] += 1
+        tracks[(artist, title)] += 1
+    return tracks, artists
+
+
+def ago(when):
+    seconds = max(0, int((datetime.now().astimezone() - when).total_seconds()))
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= size:
+            n = seconds // size
+            if unit == "day" and n >= 30:
+                return when.strftime("%Y-%m-%d")
+            return f"{n} {unit}{'s' if n != 1 else ''} ago"
+    return "just now"
+
+
+def cw(text):
+    """Display width of a string (handles accents and wide characters)."""
+    width = 0
+    for ch in text:
+        if unicodedata.combining(ch):
+            continue
+        width += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return width
+
+
+def fit(text, width, right=False):
+    if cw(text) > width:
+        out, used = "", 0
+        for ch in text:
+            w = cw(ch)
+            if used + w > width - 3:
+                break
+            out += ch
+            used += w
+        text = out + "..."
+    pad = " " * (width - cw(text))
+    return pad + text if right else text + pad
+
+
+def table(rows, title=None, ranked=False):
+    """Boxed table, columns sized to content. Last column right-aligned."""
+    if title:
+        print(f"\n{title}")
+    if not rows:
+        if title:
+            print("  (no data)")
+        return
+    ncols = len(rows[0])
+    right = {ncols - 1} | ({0} if ranked else set())
+    shrinkable = [k for k in range(ncols) if k not in right]
+    widths = [max(cw(r[i]) for r in rows) for i in range(ncols)]
+    total = shutil.get_terminal_size((80, 24)).columns
+    excess = sum(widths) + 3 * ncols + 1 - total
+
+    while excess > 0 and shrinkable:
+        i = max(shrinkable, key=lambda k: widths[k])
+        if widths[i] <= 8:
+            break
+        widths[i] -= 1
+        excess -= 1
+
+    def rule(left, mid, rgt):
+        return left + mid.join("─" * (w + 2) for w in widths) + rgt
+
+    print(rule("┌", "┬", "┐"))
+    for r in rows:
+        cells = [fit(r[i], widths[i], right=i in right) for i in range(ncols)]
+        print("│ " + " │ ".join(cells) + " │")
+    print(rule("└", "┴", "┘"))
+
+
+def top_tracks(counter, limit):
+    rows = []
+    ordered = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0][1].lower()))
+    for rank, ((artist, title), n) in enumerate(ordered[:limit], 1):
+        rows.append((str(rank), title, artist, str(n)))
+    return rows
+
+
+def top_artists(counter, limit):
+    rows = []
+    ordered = sorted(counter.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+    for rank, (artist, n) in enumerate(ordered[:limit], 1):
+        rows.append((str(rank), artist, str(n)))
+    return rows
+
+
+def recent(entries, limit):
+    rows = [(title, artist, ago(when)) for when, artist, title in entries[-limit:]]
+    table(rows[::-1])  # newest first
+
+
+def main():
+    p = argparse.ArgumentParser(
+        prog="sfm",
+        usage="sfm [-n N] [-w | -m | -q | -y | -a | -c [YEAR]] "
+              "[-t] [-r] [--log FILE]",
+        description="Top tracks and artists from an mpdscribble log.",
+        epilog=HELP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("-n", "--limit", type=int, default=10, metavar="N",
+                   help="rows to show (default 10)")
+    p.add_argument("-l", "--log", metavar="FILE",
+                   help="path to the mpdscribble scrobble log")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("-w", "--week", action="store_const", dest="period",
+                       const="7day", help="last 7 days")
+    group.add_argument("-m", "--month", action="store_const", dest="period",
+                       const="1month", help="last 30 days")
+    group.add_argument("-q", "--quarter", action="store_const", dest="period",
+                       const="3month", help="last 3 months")
+    group.add_argument("-y", "--year", action="store_const", dest="period",
+                       const="12month", help="last 12 months (rolling)")
+    group.add_argument("-a", "--all", action="store_const", dest="period",
+                       const="overall", help="all time (log)")
+    group.add_argument("-c", "--calendar", nargs="?", type=int, const=0,
+                       default=None, metavar="YEAR",
+                       help="calendar year (default: current year)")
+    p.add_argument("-t", "--tracks", action="append_const", dest="sections",
+                   const="tracks", help="show only top tracks (with a period)")
+    p.add_argument("-r", "--artists", action="append_const", dest="sections",
+                   const="artists", help="show only top artists (with a period)")
+    args = p.parse_args()
+
+    has_period = args.calendar is not None or args.period
+    if args.sections and not has_period:
+        p.error("-t and -r need a period (-w, -m, -q, -y, -a or -c)")
+
+    path = find_log(args.log)
+    entries = load(path)
+    if not entries:
+        sys.exit(f"no sfm found in {path}")
+
+    if not has_period:
+        recent(entries, args.limit)
+        return
+
+    year = (args.calendar or datetime.now().year) if args.calendar is not None else None
+    start, end, label = window(args.period, year)
+    tracks, artists = count(entries, start, end)
+
+    if not args.sections or "tracks" in args.sections:
+        table(top_tracks(tracks, args.limit), f"Top tracks · {label}", ranked=True)
+    if not args.sections or "artists" in args.sections:
+        table(top_artists(artists, args.limit), f"Top artists · {label}", ranked=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        pass
+    except KeyboardInterrupt:
+        sys.exit(130)

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+DEV=/dev/sr0
+DEST="/media/hdd1/Música/CD-Rs"
+LOG="$DEST/_logs"
+mkdir -p "$LOG"
+
+while true; do
+    echo "Waiting for a disc in $DEV..."
+    until udevadm info -q property "$DEV" 2>/dev/null | grep -q '^ID_CDROM_MEDIA=1'; do
+        sleep 3
+    done
+    sleep 3   # let the drive spin up
+
+    udisksctl mount -b "$DEV" >/dev/null 2>&1
+    MNT=$(findmnt -n -o TARGET --source "$DEV")
+
+    if [ -z "$MNT" ]; then
+        echo "Could not mount disc. Ejecting."
+        echo "$(date '+%F %T') - mount failed" >> "$LOG/_failed_discs.txt"
+        eject "$DEV"
+        sleep 5
+        continue
+    fi
+
+    # Folder name = disc label (only "/" is replaced, since it is not allowed in names)
+    LABEL=$(lsblk -no LABEL "$DEV" | head -n1)
+    LABEL="${LABEL:-$(basename "$MNT")}"
+    LABEL="${LABEL//\//_}"
+    OUT="$DEST/$LABEL"
+    mkdir -p "$OUT"
+
+    echo "Copying '$LABEL' -> '$OUT'"
+    # Trailing slash on source = copy the disc's CONTENTS into $OUT, keeping structure
+    rsync -rt --chmod=u+rwX --info=progress2 \
+          --log-file="$LOG/$LABEL.log" \
+          "$MNT"/ "$OUT"/
+    RC=$?
+
+    if [ $RC -ne 0 ]; then
+        echo "Errors on '$LABEL' (rsync exit $RC)" | tee -a "$LOG/_failed_discs.txt"
+    else
+        echo "OK: $LABEL"
+    fi
+
+    udisksctl unmount -b "$DEV"
+    eject "$DEV"
+    sleep 5
+done
