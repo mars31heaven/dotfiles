@@ -70,7 +70,6 @@ LINKS_COMMON=(
     "config/mpv/input.conf:.config/mpv/input.conf"
     "config/mpv/mpv.conf:.config/mpv/mpv.conf"
     "config/mpv/librefmscrobbler.lua:.config/mpv/librefmscrobbler.lua"
-    "config/newsboat/config:.config/newsboat/config"
     "config/nvim:.config/nvim"
     "config/qutebrowser/config.py:.config/qutebrowser/config.py"
     "config/qutebrowser/greasemonkey:.config/qutebrowser/greasemonkey"
@@ -80,7 +79,6 @@ LINKS_COMMON=(
     "config/shell/@MACHINE@:.config/shell/@MACHINE@"
     "config/swayimg:.config/swayimg"
     "config/tmux/tmux.conf:.config/tmux/tmux.conf"
-    "config/urlscan:.config/urlscan"
     "config/zathura:.config/zathura"
     # Machine-specific variants
     "config/foot/foot.ini.@MACHINE@:.config/foot/foot.ini"
@@ -589,12 +587,11 @@ chsh -s "$(command -v zsh)" "$USER"
 info "Cloning tools into ~/.local/src"
 mkdir -p "$SRC_DIR" "$BIN_DIR"
 
-for repo in albumlog lastfm audioedit; do
+for repo in albumlog audioedit; do
     clone_or_pull "https://github.com/mars31heaven/$repo" "$SRC_DIR/$repo"
 done
 
 link_abs "$SRC_DIR/albumlog/albumlog.py"   "$BIN_DIR/albumlog"
-link_abs "$SRC_DIR/lastfm/lastfm.py"       "$BIN_DIR/lastfm"
 link_abs "$SRC_DIR/audioedit/audioedit.py" "$BIN_DIR/audioedit"
 
 info "Cloning personal data repositories into ~/.local/share"
