@@ -86,16 +86,52 @@ alias \
     wget="wget -c" \
     hw="hwinfo --short" \
     printdraft="lp -o Draft" \
-    mm="mpv --profile=music" \
     findflac="fd -e flac -x echo "{//}" | sort -u" \
     burncdr="cdrecord -v -sao speed=4 dev=/dev/sr0 -audio -pad *.wav" \
     ae="audioedit"
 
+# mpv
+    alias \
+    mm="mpv --profile=music" \
+    ma="mpv --profile=analyzer"
 
-# albumlog
-alias \
-    al="albumlog" \
-    ald="albumlog add" \
-    als="albumlog stats" \
-    aw="albumlog wish" \
-    awd="albumlog wish add"
+# --- albumlog ---
+#
+# --- log ---
+alias al="albumlog"                      # browse (list)
+alias ald="albumlog add"                 # log an album
+alias ale="albumlog edit"                # ale 12
+alias alf="albumlog fav"                 # alf 12 (toggle ♥)
+alias alr="albumlog rm"                  # alr 12
+alias als="albumlog stats"
+
+# --- list views ---
+alias alt="albumlog -s times"            # most logged first
+alias ala="albumlog --all"               # every entry
+alias alh="albumlog -f"                  # favorites only (heart)
+alias alv="albumlog -F vinyl"            # only vinyl
+
+# --- summaries ---
+alias alar="albumlog artists"
+alias aly="albumlog years"
+alias alyl="albumlog years --listened"
+alias alg="albumlog tags genre"
+alias alc="albumlog tags country"
+alias alfm="albumlog tags format"
+
+# --- MPD (log) ---
+alias alp="albumlog play"                # alp 12
+alias alpp="albumlog play pick"          # random digital album
+alias alpf="albumlog play pick fav"      # random digital favorite
+
+# --- wishlist ---
+alias aw="albumlog wish"
+alias awd="albumlog wish add"
+alias awe="albumlog wish edit"           # awe 3
+alias aws="albumlog wish star"           # aws 3 (toggle ★)
+alias awr="albumlog wish rm"             # awr 3
+alias awx="albumlog wish done"           # awx 3 (checked off, moves to log)
+alias awi="albumlog wish -p"             # priority only
+alias awp="albumlog wish pick"           # random pick, then offers MPD
+alias awpp="albumlog wish pick -p"       # random priority pick
+alias awy="albumlog wish play"           # awy 3 (play in MPD)
