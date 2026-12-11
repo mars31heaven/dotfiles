@@ -1,19 +1,47 @@
 #!/bin/bash
 
-PRINTER_NAME="Epson_L3250"
-MAC_TARGET="64:C6:D2:48:99:D9"
+INTERFACE="$1"
+STATUS="$2"
 
-SUBNET=$(ip route | grep default | awk '{print $3}' | sed 's/\.[0-9]*$/\.0\/24/')
+# Só executa quando uma interface de rede subir (conectar)
+if [ "$STATUS" != "up" ]; then
+    exit 0
+fi
+
+PRINTER_NAME="Epson_L3250"
+MAC_TARGET="64:c6:d2:48:99:d9"
+
+# Pega a sub-rede da interface que acabou de conectar
+SUBNET=$(ip -4 addr show "$INTERFACE" | awk '/inet / {print $2}' | cut -d/ -f1 | sed 's/\.[0-9]*$/\.0\/24/' | head -n 1)
 
 if [ -z "$SUBNET" ]; then
-    exit 1
+    exit 0
 fi
 
-PRINTER_IP=$(sudo nmap -sn "$SUBNET" | grep -B 2 -i "$MAC_TARGET" | head -n 1 | awk '{print $NF}' | tr -d '()')
+# Varredura rápida na rede local para atualizar a tabela ARP
+for i in {1..254}; do
+    ping -c 1 -W 1 "${SUBNET%.*}.$i" >/dev/null 2>&1 &
+done
+wait
 
+# Busca o IP atual da impressora pelo MAC
+PRINTER_IP=$(ip neigh show dev "$INTERFACE" | grep -i "$MAC_TARGET" | awk '{print $1}' | head -n 1)
+
+# Se a impressora não estiver nesta rede Wi-Fi (ex: você está fora de casa), encerra em silêncio
 if [ -z "$PRINTER_IP" ]; then
-    exit 1
+    exit 0
 fi
 
-sudo lpadmin -p "$PRINTER_NAME" -E -v "ipp://$PRINTER_IP/ipp/print" -m everywhere
-sudo lpadmin -d "$PRINTER_NAME"
+# Verifica se o IP configurado no CUPS já é o mesmo para evitar reconfigurar à toa
+CURRENT_URI=$(lpstat -v "$PRINTER_NAME" 2>/dev/null | awk '{print $NF}')
+if [ "$CURRENT_URI" == "socket://$PRINTER_IP:9100" ]; then
+    exit 0
+fi
+
+# Localiza o driver PPD da L3250 e atualiza a impressora no CUPS
+PPD_FILE=$(lpinfo -m | grep -i "L3250" | awk '{print $1}' | head -n 1)
+
+if [ -n "$PPD_FILE" ]; then
+    lpadmin -p "$PRINTER_NAME" -E -v "socket://$PRINTER_IP:9100" -m "$PPD_FILE"
+    lpadmin -d "$PRINTER_NAME"
+fi
