@@ -1,106 +1,81 @@
+#!/usr/bin/env python3
 from __future__ import annotations
 
 import argparse
+import sys
+import unicodedata
 from pathlib import Path
 
+# Evita erro de codificação ao imprimir acentos no console do Windows.
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 
 # ============================================================
-# MAPEAMENTO DE CARACTERES CORROMPIDOS
+# CORREÇÃO DE CODIFICAÇÃO
 # ============================================================
+# Os nomes foram gerados de bytes UTF-8 lidos como uma página de
+# código DOS (cp866). Reverter: reencodar em cp866 e decodificar
+# como UTF-8.
+CANDIDATE_ENCODINGS = ("cp866", "cp437", "cp850")
 
+CORRUPTION_MARKERS = ("├", "ÔÇ", "Â", "�", "У", "з", "г", "й", "н")
+
+# Dicionário de reserva, só para resíduos que a recomposição
+# de bytes não resolver sozinha.
 REPLACEMENTS = {
-    # Sequências compostas mais específicas devem vir primeiro.
-    "├з├г": "çã",
-    "├з├╡": "çõ",
-    "├з├┤": "çó",
-    "├з├й": "çé",
-    "├з├н": "çí",
-    "├з├║": "çú",
-
-    # Vogais com acento ou circunflexo.
-    "├б": "á",
-    "├í": "á",
-    "├г": "ã",
-    "├в": "â",
-    "├а": "à",
-    "├й": "é",
-    "├к": "ê",
-    "├н": "í",
-    "├│": "ó",
-    "├┤": "ó",
-    "├╢": "ô",
-    "├║": "ú",
-
-    # Caractere cirílico usado indevidamente no lugar de Ó.
-    "У": "Ó",
-
-    # Cedilha e combinações residuais.
-    "├з": "ç",
-    "├╡": "õ",
-
-    # Aspas e caracteres frequentes em nomes de arquivo.
-    "ÔÇô": "-",
-    "ÔÇö": "-",
-    "ÔÇ£": '"',
-    "ÔÇ¥": '"',
-    "ÔÇÖ": "'",
-    "Â": "",
-
-    # Último recurso: remove o marcador residual.
-    "├": "",
+    "ÔÇô": "-", "ÔÇö": "-", "ÔÇ£": '"', "ÔÇ¥": '"', "ÔÇÖ": "'",
+    "├з├г": "çã", "├з├╡": "çõ", "├з├┤": "çó", "├з├й": "çé",
+    "├з├н": "çí", "├з├║": "çú",
+    "├з": "ç", "├г": "ã",
+    "├б": "á", "├а": "à", "├в": "â", "├й": "é", "├к": "ê",
+    "├н": "í", "├│": "ó", "├┤": "ô", "├╡": "õ", "├╢": "ò", "├║": "ú",
+    "Â": "", "├": "",
 }
 
 
-# Marcadores usados apenas para detectar nomes potencialmente corrompidos.
-CORRUPTION_MARKERS = (
-    "├",
-    "ÔÇ",
-    "Â",
-    "�",
-    "У",
-)
+def decode_mojibake(name: str) -> str:
+    """Recompõe os bytes originais e decodifica como UTF-8."""
+    for encoding in CANDIDATE_ENCODINGS:
+        try:
+            candidate = name.encode(encoding).decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            continue
+        if candidate != name:
+            return candidate
+    return name
 
 
-def normalize_name(name: str, is_file: bool) -> str:
-    """
-    Corrige sequências comuns de codificação corrompida.
+def apply_dictionary(name: str) -> str:
+    for wrong, correct in REPLACEMENTS.items():
+        name = name.replace(wrong, correct)
+    return name
 
-    Para arquivos, preserva a extensão.
-    Para diretórios, normaliza o nome completo.
-    """
-    corrected_name = name
 
-    for corrupted, correct in REPLACEMENTS.items():
-        corrected_name = corrected_name.replace(corrupted, correct)
+def normalize_name(name: str) -> str:
+    fixed = decode_mojibake(name)
+    fixed = apply_dictionary(fixed)
+    fixed = unicodedata.normalize("NFC", fixed)
+    return " ".join(fixed.split()).strip()
 
-    # Remove espaços repetidos e espaços no início/fim.
-    corrected_name = " ".join(corrected_name.split())
 
-    if not is_file:
-        return corrected_name.strip()
-
-    suffix = Path(corrected_name).suffix
-    stem = Path(corrected_name).stem.strip()
-
-    return f"{stem}{suffix}"
+def normalized_path_name(path: Path) -> str:
+    """Para arquivos preserva a extensão; para pastas, o nome inteiro."""
+    return normalize_name(path.name)
 
 
 def appears_corrupted(name: str) -> bool:
-    """
-    Identifica se o nome contém indicadores típicos de corrupção.
-    """
     return any(marker in name for marker in CORRUPTION_MARKERS)
 
 
+# ============================================================
+# VARREDURA DA PASTA
+# ============================================================
 def get_entries_recursively(folder: Path) -> list[Path]:
-    """
-    Retorna todos os arquivos e diretórios abaixo da pasta principal.
-
-    A ordenação por profundidade, da maior para a menor, garante que
-    arquivos e subdiretórios sejam processados antes de seus diretórios-pai.
-    """
     entries = list(folder.rglob("*"))
-
+    # Do mais profundo para o mais raso, para renomear filhos antes dos pais.
     return sorted(
         entries,
         key=lambda path: (len(path.parts), path.name.lower()),
@@ -108,22 +83,30 @@ def get_entries_recursively(folder: Path) -> list[Path]:
     )
 
 
-def process_folder(folder: Path, apply_changes: bool) -> None:
-    """
-    Exibe diagnóstico e, quando solicitado, renomeia arquivos e diretórios.
-    """
+def collect_candidates(folder: Path) -> list[tuple[Path, str]]:
+    candidates: list[tuple[Path, str]] = []
+    for path in get_entries_recursively(folder):
+        current = path.name
+        target = normalized_path_name(path)
+        if target and target != current:
+            candidates.append((path, target))
+    return candidates
+
+
+# ============================================================
+# EXECUÇÃO
+# ============================================================
+def process_folder(folder: Path, apply_changes: bool, inspect: bool) -> None:
     if not folder.exists():
         print(f"Pasta não encontrada: {folder}")
         return
-
     if not folder.is_dir():
         print(f"O caminho informado não é uma pasta: {folder}")
         return
 
     entries = get_entries_recursively(folder)
-
-    files = [path for path in entries if path.is_file()]
-    directories = [path for path in entries if path.is_dir()]
+    files = [p for p in entries if p.is_file()]
+    directories = [p for p in entries if p.is_dir()]
 
     print("=" * 72)
     print("NORMALIZAÇÃO RECURSIVA DE NOMES")
@@ -133,47 +116,42 @@ def process_folder(folder: Path, apply_changes: bool) -> None:
     print(f"Diretórios encontrados: {len(directories)}")
     print()
 
-    candidates: list[tuple[Path, str]] = []
+    if inspect:
+        print("MODO INSPEÇÃO — código real dos nomes com indício de corrupção")
+        print("-" * 72)
+        for path in entries:
+            if appears_corrupted(path.name):
+                print(f"NOME:  {path.name}")
+                print(f"CODIGO: {path.name.encode('unicode_escape').decode('ascii')}")
+                print(f"LOCAL: {path.parent}")
+                print()
+        print("=" * 72)
+        return
 
-    for path in entries:
-        current_name = path.name
-
-        if not appears_corrupted(current_name):
-            continue
-
-        corrected_name = normalize_name(
-            name=current_name,
-            is_file=path.is_file(),
-        )
-
-        if corrected_name and corrected_name != current_name:
-            candidates.append((path, corrected_name))
+    candidates = collect_candidates(folder)
 
     if not candidates:
-        print("Nenhum nome com codificação corrompida foi identificado.")
+        print("Nenhum nome precisou de correção.")
         return
 
     print(f"Itens identificados para correção: {len(candidates)}")
     print()
 
-    renamed_count = 0
-    skipped_count = 0
-    error_count = 0
+    renamed = skipped = errors = 0
 
-    for current_path, corrected_name in candidates:
-        target_path = current_path.with_name(corrected_name)
+    for current_path, target_name in candidates:
+        target_path = current_path.with_name(target_name)
+        kind = "DIRETÓRIO" if current_path.is_dir() else "ARQUIVO"
 
-        item_type = "DIRETÓRIO" if current_path.is_dir() else "ARQUIVO"
-
-        print(f"TIPO: {item_type}")
-        print(f"ATUAL: {current_path.name}")
-        print(f"NORMALIZADO: {corrected_name}")
-        print(f"LOCAL: {current_path.parent}")
+        print(f"TIPO: {kind}")
+        print(f"ATUAL:       {current_path.name}")
+        print(f"NORMALIZADO: {target_name}")
+        print(f"LOCAL:       {current_path.parent}")
 
         if target_path.exists() and target_path != current_path:
             print("STATUS: IGNORADO — já existe um item com o nome normalizado.")
             print()
-            skipped_count += 1
+            skipped += 1
             continue
 
         if not apply_changes:
@@ -185,27 +163,22 @@ def process_folder(folder: Path, apply_changes: bool) -> None:
             current_path.rename(target_path)
             print("STATUS: RENOMEADO COM SUCESSO.")
             print()
-            renamed_count += 1
-
+            renamed += 1
         except OSError as error:
             print(f"STATUS: ERRO — {error}")
             print()
-            error_count += 1
+            errors += 1
 
     print("=" * 72)
-
     if apply_changes:
         print("RESULTADO FINAL")
-        print(f"Renomeados: {renamed_count}")
-        print(f"Ignorados: {skipped_count}")
-        print(f"Erros: {error_count}")
+        print(f"Renomeados: {renamed}")
+        print(f"Ignorados:  {skipped}")
+        print(f"Erros:      {errors}")
     else:
         print("RESULTADO DA PRÉVIA")
-        print(
-            "Nenhum item foi alterado. "
-            "Execute novamente com --apply para confirmar a renomeação."
-        )
-
+        print("Nenhum item foi alterado.")
+        print("Execute novamente com --apply para confirmar a renomeação.")
     print("=" * 72)
 
 
@@ -213,28 +186,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
             "Normaliza recursivamente nomes de arquivos e diretórios "
-            "com caracteres corrompidos por problemas de codificação."
+            "com caracteres corrompidos por problema de codificação."
         )
     )
-
-    parser.add_argument(
-        "folder",
-        help="Caminho da pasta principal a normalizar recursivamente.",
-    )
-
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="Aplica a renomeação. Sem esta opção, o script apenas mostra a prévia.",
-    )
-
+    parser.add_argument("folder", help="Pasta a normalizar recursivamente.")
+    parser.add_argument("--apply", action="store_true",
+                        help="Aplica a renomeação. Sem esta opção, apenas mostra a prévia.")
+    parser.add_argument("--inspect", action="store_true",
+                        help="Mostra o código real dos nomes suspeitos e não altera nada.")
     args = parser.parse_args()
 
-    input_folder = Path(args.folder).expanduser().resolve()
-
     process_folder(
-        folder=input_folder,
+        folder=Path(args.folder).expanduser().resolve(),
         apply_changes=args.apply,
+        inspect=args.inspect,
     )
 
 
