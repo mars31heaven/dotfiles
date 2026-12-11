@@ -4,7 +4,7 @@
 
 case "$1" in
     *.mp3|*.flac|*.wav|*.ogg|*.opus|*.aiff|*.m4a|*.aac|*.wma|*.m3u|*.pls)
-        setsid -f foot bash -c 'exec mpv --profile=music "$1"' _ "$1"
+        setsid -f foot bash -c 'exec mpv --profile=analyzer "$1"' _ "$1"
     ;;
 
     *.mp4|*.mkv|*.webm|*.avi|*.mpg|*.mov)
