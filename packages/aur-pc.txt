@@ -2,6 +2,7 @@ ascii-rain-git
 batdoc-bin
 cropgui
 duckstation-qt-bin
+epson-inkjet-printer-escpr
 fast-bin
 htop-vim
 jackett-bin
@@ -14,6 +15,7 @@ pass-import
 pcsx2-latest-bin
 pmount
 puddletag
+python-pptx
 rpcs3-bin
 sherlock
 sixpair

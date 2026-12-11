@@ -18,6 +18,7 @@ chromium
 cliphist
 csound
 cups
+cups-pdf
 cups-pk-helper
 discord
 efibootmgr
@@ -32,6 +33,7 @@ foot
 fsearch
 fuzzel
 fzf
+gamemode
 gdu
 gimp
 git
@@ -58,6 +60,7 @@ libva-utils
 linux-firmware
 linux-zen
 linux-zen-headers
+lshw
 mako
 man-db
 mediainfo
@@ -72,7 +75,6 @@ mpv-mpris
 nano
 neovim
 networkmanager
-newsboat
 nicotine+
 nmap
 noto-fonts
@@ -128,6 +130,7 @@ swaylock
 syncthing
 system-config-printer
 systemctl-tui
+thunar
 thunderbird
 tmux
 torbrowser-launcher
@@ -139,7 +142,6 @@ typst
 ufw
 unrar
 unzip
-urlscan
 virtualbox
 virtualbox-guest-iso
 vulkan-radeon
@@ -149,6 +151,7 @@ wdisplays
 webkit2gtk-4.1
 wf-recorder
 wget
+whipper
 wiremix
 wireplumber
 wlopm
