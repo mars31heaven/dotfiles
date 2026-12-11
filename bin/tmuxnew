@@ -1,0 +1,27 @@
+#!/usr/bin/env sh
+#
+# tmuxnew
+#
+# Create an independent tmux session (detached first) and open it in its
+# own Foot window. It does not touch the persistent "workspace" session.
+#
+# Usage:
+#   tmuxnew            -> auto-named session: work1, work2, ...
+#   tmuxnew name       -> session called "name"
+
+if [ -n "$1" ]; then
+    SESSION="$1"
+else
+    n=1
+    while tmux has-session -t "work$n" 2>/dev/null; do
+        n=$((n + 1))
+    done
+    SESSION="work$n"
+fi
+
+# Create the session detached, only if it doesn't exist yet.
+tmux has-session -t "$SESSION" 2>/dev/null ||
+    tmux new-session -d -s "$SESSION" -n "shell" -c "$HOME"
+
+# Open a Foot window attached to it, with a different app-id.
+exec foot --app-id=foot-work -e tmux attach-session -t "$SESSION"

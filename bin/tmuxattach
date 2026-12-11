@@ -4,8 +4,8 @@
 #
 #   1. shell — starts rain, then becomes an interactive zsh shell
 #   2. lf
-#   3. nvim
-#   4. wiki
+#
+# nvim and wiki windows are created on demand by tmuxgo.
 #
 
 SESSION="workspace"
@@ -15,10 +15,7 @@ if tmux has-session -t "$SESSION" 2>/dev/null; then
     exec tmux attach-session -t "$SESSION"
 fi
 
-# Window 1: rain runs first.
-#
-# When rain exits, for example with q, exec replaces it with a normal,
-# interactive Zsh shell in the same pane.
+# Window 1: rain runs first, then an interactive zsh shell.
 tmux new-session -d \
     -s "$SESSION" \
     -n "shell" \
@@ -31,20 +28,6 @@ tmux new-window \
     -n "lf" \
     -c "$HOME" \
     zsh -ic 'lfcd; exec zsh -i'
-
-# Window 3: Neovim.
-tmux new-window \
-    -t "$SESSION:" \
-    -n "nvim" \
-    -c "$HOME" \
-    nvim
-
-# Window 4: Vimwiki.
-tmux new-window \
-    -t "$SESSION:" \
-    -n "wiki" \
-    -c "$HOME" \
-    'nvim +VimwikiIndex'
 
 # Begin in window 1.
 tmux select-window -t "$SESSION:shell"

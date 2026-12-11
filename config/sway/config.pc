@@ -353,11 +353,17 @@ bindsym $mod+r mode "resize"
     bindsym $mod+Home exec $bin/tmuxgo htop
     bindsym $mod+Shift+v exec $bin/tmuxgo wiremix
 
-# Optional: open a fresh normal Zsh tmux window.
+# Open a fresh normal Zsh tmux window.
     bindsym $mod+Shift+t exec $bin/tmuxgo new
+
+# Open a fresh normal Zsh tmux window detached from the main instance.
+    bindsym $mod+Ctrl+t exec $bin/tmuxnew
 
 # rmpc remains outside tmux for better foot image rendering.
     bindsym $mod+m exec $bin/focusorrun rmpc foot --app-id=rmpc rmpc
+
+# Delete later
+    bindsym $mod+Shift+u exec $bin/trpt
 
 # Create the persistent tmux terminal and standalone rmpc window at login.
     exec foot --app-id=foot-tmux -e $bin/tmuxattach
