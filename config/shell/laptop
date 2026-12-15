@@ -1,7 +1,10 @@
-# ── Prompt ────────────────────────────────────────────────────
+# Prompt
 
 autoload -U colors && colors
 PS1=' [%F{208}%m%f] %F{213}%~%f $ '
+
+# Variables
+export WIKI_DIR="/home/mrcl/Documents/Documentos-Sincronizados/Wiki"
 
 # Power management
 alias \

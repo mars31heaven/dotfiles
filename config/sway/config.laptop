@@ -7,41 +7,11 @@ set $left h
 set $down j
 set $up k
 set $right l
-# Your preferred terminal emulator
 set $term foot
-# Your preferred application launcher
 set $menu fuzzel
-
 set $browser qutebrowser
 
-### Output configuration
-#
-# Default wallpaper (more resolutions are available in /usr/share/backgrounds/sway/)
-#output * bg /usr/share/backgrounds/sway/Sway_Wallpaper_Blue_1920x1080.png fill
-#
-# Example configuration:
-#
-#   output HDMI-A-1 resolution 1920x1080 position 1920,0
-#
-# You can get the names of your outputs by running: swaymsg -t get_outputs
-
-### Idle configuration
-#
-# Example configuration:
-#
-# exec swayidle -w \
-#          timeout 300 'swaylock -f -c 000000' \
-#          timeout 600 'swaymsg "output * power off"' resume 'swaymsg "output * power on"' \
-#          before-sleep 'swaylock -f -c 000000'
-#
-# This will lock your screen after 300 seconds of inactivity, then turn off
-# your displays after another 300 seconds, and turn your screens back on when
-# resumed. It will also lock your screen before your computer goes to sleep.
-
 ### Input configuration
-#
-# Example configuration:
-#
    input type:touchpad {
        dwt enabled
        tap enabled
@@ -56,17 +26,11 @@ set $browser qutebrowser
        repeat_delay 300
        repeat_rate 50
    }
-#
-# You can also configure each device individually.
-# Read `man 5 sway-input` for more information about this section.
 
 ### Key bindings
 #
 # Basics:
 #
-    # Start a terminal
-    bindsym $mod+Return exec $term
-
     # Floating terminal
     for_window [app_id="foot-float"] floating enable
     for_window [app_id="foot-float"] resize set 800 500
@@ -83,11 +47,8 @@ set $browser qutebrowser
     # Start your browser
     bindsym $mod+w exec $browser
 
-    # Drag floating windows by holding down $mod and left mouse button.
-    # Resize them with right mouse button + $mod.
-    # Despite the name, also works for non-floating windows.
-    # Change normal to inverse to use left mouse button for resizing and right
-    # mouse button for dragging.
+    # Drag floating windows with $mod + left mouse button,
+    # resize them with $mod + right mouse button.
     floating_modifier $mod normal
 
     # Reload the configuration file
@@ -98,23 +59,19 @@ set $browser qutebrowser
 #
 # Moving around:
 #
-    # Move your focus around
     bindsym $mod+$left focus left
     bindsym $mod+$down focus down
     bindsym $mod+$up focus up
     bindsym $mod+$right focus right
-    # Or use $mod+[up|down|left|right]
     bindsym $mod+Left focus left
     bindsym $mod+Down focus down
     bindsym $mod+Up focus up
     bindsym $mod+Right focus right
 
-    # Move the focused window with the same, but add Shift
     bindsym $mod+Shift+$left move left
     bindsym $mod+Shift+$down move down
     bindsym $mod+Shift+$up move up
     bindsym $mod+Shift+$right move right
-    # Ditto, with arrow keys
     bindsym $mod+Shift+Left move left
     bindsym $mod+Shift+Down move down
     bindsym $mod+Shift+Up move up
@@ -122,79 +79,51 @@ set $browser qutebrowser
 #
 # Workspaces:
 #
-    # Switch to workspace
     bindsym $mod+1 workspace number 1
     bindsym $mod+2 workspace number 2
     bindsym $mod+3 workspace number 3
     bindsym $mod+4 workspace number 4
     bindsym $mod+5 workspace number 5
     bindsym $mod+6 workspace number 6
-    # Move focused container to workspace
     bindsym $mod+Shift+1 move container to workspace number 1
     bindsym $mod+Shift+2 move container to workspace number 2
     bindsym $mod+Shift+3 move container to workspace number 3
     bindsym $mod+Shift+4 move container to workspace number 4
     bindsym $mod+Shift+5 move container to workspace number 5
     bindsym $mod+Shift+6 move container to workspace number 6
-    # Note: workspaces can have any name you want, not just numbers.
-    # We just use 1-10 as the default.
 #
 # Layout stuff:
 #
-    # You can "split" the current object of your focus with
-    # $mod+b or $mod+v, for horizontal and vertical splits
-    # respectively.
     bindsym $mod+b splith
     bindsym $mod+n splitv
 
-    # Switch the current container between different layout styles
     bindsym $mod+s layout stacking
     bindsym $mod+t layout tabbed
     bindsym $mod+e layout toggle split
 
-    # Make the current focus fullscreen
     bindsym $mod+f fullscreen
-
-    # Toggle the current focus between tiling and floating mode
     bindsym $mod+Shift+space floating toggle
-
-    # Swap focus between the tiling area and the floating area
     bindsym $mod+space focus mode_toggle
-
-    # Move focus to the parent container
     bindsym $mod+a focus parent
 #
 # Scratchpad:
 #
-    # Sway has a "scratchpad", which is a bag of holding for windows.
-    # You can send windows there and get them back later.
-
-    # Move the currently focused window to the scratchpad
     bindsym $mod+Shift+minus move scratchpad
-
-    # Show the next scratchpad window or hide the focused scratchpad window.
-    # If there are multiple scratchpad windows, this command cycles through them.
     bindsym $mod+minus scratchpad show
 #
 # Resizing containers:
 #
 mode "resize" {
-    # left will shrink the containers width
-    # right will grow the containers width
-    # up will shrink the containers height
-    # down will grow the containers height
     bindsym $left resize shrink width 10px
     bindsym $down resize grow height 10px
     bindsym $up resize shrink height 10px
     bindsym $right resize grow width 10px
 
-    # Ditto, with arrow keys
     bindsym Left resize shrink width 10px
     bindsym Down resize grow height 10px
     bindsym Up resize shrink height 10px
     bindsym Right resize grow width 10px
 
-    # Return to default mode
     bindsym Return mode "default"
     bindsym Escape mode "default"
 }
@@ -202,49 +131,28 @@ bindsym $mod+r mode "resize"
 #
 # Utilities:
 #
-    # Special keys to adjust volume via PulseAudio
     bindsym --locked XF86AudioMute exec pactl set-sink-mute \@DEFAULT_SINK@ toggle
     bindsym --locked XF86AudioLowerVolume exec pactl set-sink-volume \@DEFAULT_SINK@ -2%
     bindsym --locked XF86AudioRaiseVolume exec pactl set-sink-volume \@DEFAULT_SINK@ +2%
     bindsym --locked XF86AudioMicMute exec pactl set-source-mute \@DEFAULT_SOURCE@ toggle
 
-    # Special keys to control media via playerctl
     bindsym --locked XF86AudioPlay exec playerctl play-pause
     bindsym --locked XF86AudioPause exec playerctl play-pause
     bindsym --locked XF86AudioPrev exec playerctl previous
     bindsym --locked XF86AudioNext exec playerctl next
     bindsym --locked XF86AudioStop exec playerctl stop
 
-    # Special keys to adjust brightness via brightnessctl
     bindsym --locked XF86MonBrightnessDown exec brightnessctl set 2%-
     bindsym --locked XF86MonBrightnessUp exec brightnessctl set 2%+
 
-    # Special keys to take a screenshots with grim
+    # Screenshots with grim
     bindsym Print exec grim
     bindsym Shift+Print exec grim -g "$(slurp)"
-    bindsym Shift+Ctrl+Print exec grim -g "$(slurp)" | wl-copy
+    bindsym Shift+Ctrl+Print exec grim -g "$(slurp)" - | wl-copy
     bindsym $mod+Print exec grim -g "$(slurp)" - | swappy -f -
 
     # Clipboard history
     bindsym $mod+v exec cliphist list | fuzzel --dmenu | cliphist decode | wl-copy
-
-#
-# Status Bar:
-#
-# Read `man 5 sway-bar` for more information about this section.
-#bar {
-#    position top
-
-    # When the status_command prints a new line to stdout, swaybar updates.
-    # The default just shows the current date and time.
-#    status_command while date +'%Y-%m-%d %X'; do sleep 1; done
-
-#    colors {
-#        statusline #ffffff
-#        background #323232
-#        inactive_workspace #32323200 #32323200 #5c5c5c
-#    }
-#}
 
     # Workspace cycling
     bindsym $mod+i workspace prev
@@ -254,12 +162,12 @@ bindsym $mod+r mode "resize"
     bindsym $mod+Shift+i move container to workspace prev
     bindsym $mod+Shift+o move container to workspace next
 
-    # Multi monitor settings
+    # Display modes
     bindsym $mod+F1 exec swaymsg 'output eDP-1 enable; output HDMI-A-2 disable' && wlsunset -t 4000 -T 4200
     bindsym $mod+F2 exec swaymsg 'output eDP-1 disable; output HDMI-A-2 enable' && pkill wlsunset
     bindsym $mod+F3 exec swaymsg 'output eDP-1 enable; output HDMI-A-2 enable' && pkill wlsunset
 
-    # Other shorcuts
+    # Other shortcuts
     bindsym $mod+Shift+w exec waterfox
 
     bindsym $mod+F4 exec wlsunset -t 4000 -T 4200
@@ -269,25 +177,22 @@ bindsym $mod+r mode "resize"
 
     bindsym $mod+Shift+Backspace exec fuzzpowerlaptop
     bindsym $mod+p exec fuzzpass
-
-    bindsym $mod+Shift+e exec foot nvim
-
     bindsym $mod+Shift+r exec fuzzrec
-
-    bindsym $mod+Home exec foot htop
-
-    bindsym $mod+Shift+m exec foot lf
-
     bindsym $mod+Shift+g exec fuzzplay
-
-    bindsym $mod+Shift+v exec foot wiremix
 
     bindsym Ctrl+Space exec makoctl dismiss --all
 
     bindsym $mod+f11 exec wlopm --off \*
     bindsym $mod+shift+f11 exec wlopm --on \*
 
-    # Windows borders
+    # Weather popups
+    bindsym $mod+c exec foot --title="Date / Time / Weather" -e ~/.dotfiles/bin/datetimeweather
+    for_window [title="Date / Time / Weather"] floating enable, resize set 400px 500px, move position center
+
+    bindsym $mod+Ctrl+c exec foot --title="Full Weather" -e ~/.dotfiles/bin/fullweather
+    for_window [title="Full Weather"] floating enable, resize set 1200px 1000px, move position center
+
+    # Window borders
     default_border pixel 1
     default_floating_border pixel 1
 
@@ -320,13 +225,13 @@ bindsym $mod+r mode "resize"
     exec pipewire-pulse
     exec wireplumber
 
-    exec_always autotiling --limit 2
+    exec autotiling --limit 2
 
     exec batsignal -b -w 25 -c 20 -d 15 -D "notify-send -u critical 'Battery critically low' 'Suspending now'; loginctl suspend" -f 90 -p
 
     exec wl-paste --type text --watch cliphist store
 
-    exec_always swaybg -c 313131
+    exec swaybg -c 313131
 
     exec mako
     exec dbus-daemon --session --address=unix:path=$XDG_RUNTIME_DIR/bus
@@ -335,3 +240,34 @@ bindsym $mod+r mode "resize"
 
     exec brightnessctl s 8%
     exec wlsunset -t 4000 -T 4200
+
+# Persistent terminal workspace
+
+    set $bin ~/.dotfiles/bin
+
+# Workspace assignment.
+    assign [app_id="foot-tmux"]          workspace number 1
+
+# Persistent Foot + tmux workspace.
+#
+# If Foot is closed accidentally, tmuxgo opens a new Foot window and
+# attaches it to the existing persistent workspace tmux session.
+
+# Return to whichever tmux window and pane were last active.
+    bindsym $mod+Return exec $bin/tmuxgo focus
+
+# Open dedicated tmux windows.
+    bindsym $mod+Shift+m exec $bin/tmuxgo lf
+    bindsym $mod+Shift+e exec $bin/tmuxgo nvim
+    bindsym $mod+Shift+n exec $bin/tmuxgo wiki
+    bindsym $mod+Home exec $bin/tmuxgo htop
+    bindsym $mod+Shift+v exec $bin/tmuxgo wiremix
+
+# Open a fresh normal Zsh tmux window.
+    bindsym $mod+Shift+t exec $bin/tmuxgo new
+
+# Open a fresh normal Zsh tmux window in an independent session.
+    bindsym $mod+Ctrl+t exec $bin/tmuxnew
+
+# Create the persistent tmux terminal at login.
+    exec foot --app-id=foot-tmux -e $bin/tmuxattach

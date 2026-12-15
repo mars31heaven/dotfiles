@@ -226,7 +226,7 @@ bindsym $mod+r mode "resize"
     # Special keys to take a screenshots with grim
     bindsym Print exec grim
     bindsym Shift+Print exec grim -g "$(slurp)"
-    bindsym Shift+Ctrl+Print exec grim -g "$(slurp)" | wl-copy
+    bindsym Shift+Ctrl+Print exec grim -g "$(slurp)" - | wl-copy
     bindsym $mod+Print exec grim -g "$(slurp)" - | swappy -f -
 
     # Clipboard history
@@ -287,6 +287,7 @@ bindsym $mod+r mode "resize"
 
     bindsym Ctrl+Space exec makoctl dismiss --all
 
+    # Weather popups
     bindsym $mod+c exec foot --title="Date / Time / Weather" -e ~/.dotfiles/bin/datetimeweather
     for_window [title="Date / Time / Weather"] floating enable, resize set 400px 500px, move position center
 
@@ -309,8 +310,6 @@ bindsym $mod+r mode "resize"
     seat * hide_cursor 5000
     seat * hide_cursor when-typing enable
 
-    include /etc/sway/config.d/*
-
     # Swayidle
     exec swayidle -w \
     timeout 300 'swaymsg "output * power off"' \
@@ -319,11 +318,11 @@ bindsym $mod+r mode "resize"
     for_window [app_id="reaper"] inhibit_idle open
 
     # Autostart
-    exec_always autotiling --limit 2
+    exec autotiling --limit 2
+
+    exec swaybg -c 313131
 
     exec wl-paste --type text --watch cliphist store
-
-    exec_always swaybg -c 313131
 
     exec mako
     exec waybar
@@ -361,9 +360,6 @@ bindsym $mod+r mode "resize"
 
 # rmpc remains outside tmux for better foot image rendering.
     bindsym $mod+m exec $bin/focusorrun rmpc foot --app-id=rmpc rmpc
-
-# Delete later
-    bindsym $mod+Shift+u exec $bin/trpt
 
 # Create the persistent tmux terminal and standalone rmpc window at login.
     exec foot --app-id=foot-tmux -e $bin/tmuxattach

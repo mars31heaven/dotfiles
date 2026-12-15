@@ -88,6 +88,8 @@ if [ -n "$BASH_VERSION" ]; then
     export -f rotate
 fi
 
+ta() { echo "$(date +%F) $*" >> "$WIKI_DIR/todo.txt"; }
+
 # ── Personal shortcuts ───────────────────────────────────────
 
 # Open lf in the active shell and keep lf's final directory.

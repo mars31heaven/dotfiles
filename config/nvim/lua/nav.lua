@@ -8,13 +8,15 @@
 --       <name> is typed exactly like in the shell: h d D dfs dx dcf x shr
 --       src cf ca M T. It fires as soon as it's unambiguous; for `d`, which is
 --       also the start of dx/dfs/dcf, press <CR>. Bare <CR> opens the picker.
---   <leader>cc         fuzzy jump: shortcuts + zoxide frecency <leader>cf         `fcd`: fuzzy pick a directory *under the current one*
+--   <leader>cc         fuzzy jump: shortcuts + zoxide frecency
+--   <leader>cf         `fcd`: fuzzy pick a directory *under the current one*
 --   <leader>cd         :tcd to the current file's directory
 --       in directory pickers: <CR> = files there, <C-e> = Oil there
 --
 --   <leader>f          `o`: fzf files here (PDFs, images, media -> the `open` script)
 --   <leader>g / s      live grep / grep word         <leader>o / b  recent / buffers
 --   <leader>e  or  -   Oil at the current file       (inside Oil: gx = external open)
+--   <leader>n          new file: pick a folder from home, type a name
 --   in the file picker: <C-o> forces external open, <C-g> toggles .gitignore filtering
 
 local M = {}
@@ -61,6 +63,19 @@ end
 
 local function fzf()
     return require("fzf-lua")
+end
+
+-- `fd` is called `fdfind` on Debian/Ubuntu
+local FD = (vim.fn.executable("fd") == 1 and "fd")
+    or (vim.fn.executable("fdfind") == 1 and "fdfind")
+    or nil
+
+local function need_fd()
+    if not FD then
+        vim.notify("fd (or fdfind) is not installed", vim.log.levels.ERROR)
+        return false
+    end
+    return true
 end
 
 local function norm(path)
@@ -117,11 +132,19 @@ end
 --- fzf over files under `dir` (default: cwd).
 function M.files(dir)
     local f = fzf()
+    local root = dir or vim.fn.getcwd()
+
+    -- Absolute path for a picker entry (relative entries are relative to root)
     local function resolve(entry, opts)
-        return require("fzf-lua.path").entry_to_file(entry, opts).path
+        local path = require("fzf-lua.path").entry_to_file(entry, opts).path
+        if not vim.startswith(path, "/") and not vim.startswith(path, "~") then
+            path = vim.fs.joinpath(opts.cwd or root, path)
+        end
+        return norm(path)
     end
+
     f.files({
-        cwd = dir or vim.fn.getcwd(),
+        cwd = root,
         actions = {
             ["default"] = function(selected, opts)
                 local text = {}
@@ -198,8 +221,9 @@ end
 
 --- `fcd`: every directory under `root` (default: cwd), hidden and ignored included.
 function M.find_dir(root)
+    if not need_fd() then return end
     root = root or vim.fn.getcwd()
-    fzf().fzf_exec("fd --type d --hidden --no-ignore --exclude .git", {
+    fzf().fzf_exec(FD .. " --type d --hidden --no-ignore --exclude .git", {
         cwd = root,
         prompt = "Dirs> ",
         actions = dir_actions(root),
@@ -268,22 +292,15 @@ end
 
 --- Choose a directory starting from home, then create or open a file there.
 function M.new_file()
+    if not need_fd() then return end
     local home = vim.fn.expand("~")
-    local dirs = { home }
+    local sh = vim.fn.shellescape
 
-    for _, dir in ipairs(vim.fn.systemlist({
-        "fd",
-        "--type", "d",
-        "--hidden",
-        "--no-ignore",
-        "--exclude", ".git",
-        ".",
-        home,
-    })) do
-        table.insert(dirs, dir)
-    end
+    -- Streamed: home first, then every directory below it
+    local cmd = ("echo %s; %s --type d --hidden --no-ignore --exclude .git . %s")
+        :format(sh(home), FD, sh(home))
 
-    fzf().fzf_exec(dirs, {
+    fzf().fzf_exec(cmd, {
         prompt = "New file in> ",
         preview = dir_preview,
         actions = {
@@ -291,17 +308,18 @@ function M.new_file()
                 local dir = selected and selected[1]
                 if not dir then return end
 
-                vim.ui.input({
-                    prompt = "Filename: ",
-                    default = "",
-                }, function(name)
-                    if not name or name == "" then return end
+                -- schedule: let fzf-lua close its window before prompting
+                vim.schedule(function()
+                    vim.ui.input({ prompt = "Filename: ", default = "" }, function(name)
+                        if not name or name == "" then return end
 
-                    local path = vim.fs.joinpath(dir, name)
+                        local path = vim.fs.joinpath(dir, name)
+                        vim.fn.mkdir(vim.fs.dirname(path), "p") -- allow "sub/new.md"
 
-                    if M.cd(dir) then
-                        vim.cmd("edit " .. vim.fn.fnameescape(path))
-                    end
+                        if M.cd(dir) then
+                            vim.cmd("edit " .. vim.fn.fnameescape(path))
+                        end
+                    end)
                 end)
             end,
         },
@@ -336,9 +354,7 @@ map("n", "<leader>b", function() fzf().buffers() end, { desc = "Buffers" })
 map("n", "<leader>e", "<cmd>Oil<CR>", { desc = "File manager" })
 map("n", "-", "<cmd>Oil<CR>", { desc = "File manager (parent dir)" })
 
-map("n", "<leader>n", M.new_file, {
-    desc = "New file from home",
-})
+map("n", "<leader>n", M.new_file, { desc = "New file from home" })
 
 ---------------------------------------------------------------------------
 -- Keep zoxide in sync, so directories visited from Neovim also rank in

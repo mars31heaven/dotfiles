@@ -52,7 +52,6 @@ swayimg.text.status_timeout = 3
 swayimg.viewer.default_scale = "optimal"
 swayimg.viewer.default_position = "center"
 
-swayimg.viewer.autocenter = true
 swayimg.viewer.loop = true
 
 -- Keep a small number of neighbouring images loaded.

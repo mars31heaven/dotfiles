@@ -87,8 +87,8 @@ alias \
     hw="hwinfo --short" \
     printdraft="lp -o Draft" \
     findflac="fd -e flac -x echo "{//}" | sort -u" \
-    burncdr="cdrecord -v -sao speed=4 dev=/dev/sr0 -audio -pad *.wav" \
-    ae="audioedit"
+    ae="audioedit" \
+    td='nvim "$WIKI_DIR/todo.txt" +'
 
 # mpv
     alias \

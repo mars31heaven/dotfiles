@@ -24,7 +24,7 @@ require("lazy").setup({
                 width = 0.85,
                 preview = { layout = "flex", flip_columns = 140 },
             },
-            -- like the `o` (find) and `fd --unrestricted`: ignore nothing but .git.
+            -- Ignore nothing but .git.
             -- <C-g> inside the file picker toggles .gitignore filtering back on.
             files = { hidden = true, follow = true, no_ignore = true },
             grep = { hidden = true, no_ignore = true },
@@ -37,7 +37,8 @@ require("lazy").setup({
     },
 
     -- File manager: edit the filesystem like a buffer.
-    --   -  parent dir    _  cwd    g~  :tcd here    `  :cd here    g?  help
+    --   -  parent dir    _  cwd    ~  :tcd here (check g? for your version)
+    --   `  :cd here      g?  help
     {
         "stevearc/oil.nvim",
         lazy = false, -- needed so `nvim some/dir` opens Oil
@@ -65,16 +66,15 @@ require("lazy").setup({
         },
     },
 
-{
-  "maelwalser/oil-copy.nvim",
-  dependencies = { "stevearc/oil.nvim" },
-  opts = {
-    keymap = "<leader>' '"
-  },
-  config = function()
-    require("oil-copy").setup()
-  end,
-}
+    {
+        "maelwalser/oil-copy.nvim",
+        dependencies = { "stevearc/oil.nvim" },
+        -- NOTE: verify this key against the plugin's README.
+        opts = { keymap = "<leader>' '" },
+        config = function(_, opts)
+            require("oil-copy").setup(opts) -- pass opts through (they were ignored before)
+        end,
+    },
 
 }, {
     checker = { enabled = false },
