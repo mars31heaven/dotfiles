@@ -1,292 +1,358 @@
 #!/usr/bin/env bash
 
-# Select music folders in Neovim, then convert FLAC/WAV files in the retained
-# folders to Opus.
-#
-# Usage:
-#   ./nvim-select-opus-convert.sh
-#   ./nvim-select-opus-convert.sh ~/Music
+# Select music folders in Neovim, review them with size estimates, then
+# convert the lossless files in the chosen folders to Opus.
+# Scans the current directory (PWD) and all subfolders. No arguments.
 #
 # Workflow:
 #   1. A folder list opens in Neovim.
-#   2. Keep the folder lines you want to convert.
-#   3. Delete the folder lines you want to remain FLAC/WAV.
-#   4. Save and quit with :wq.
-#   5. Confirm conversion with y.
+#   2. Keep the folder lines you want to convert; delete the others.
+#   3. Save and quit with :wq.
+#   4. Review the folders and size estimate:
+#        y      start the conversion
+#        N/Enter  go back to Neovim with your selection preserved
+#        q      quit without converting
 #
 # Safety:
-#   - Originals are retained by default.
+#   - Originals are DELETED, but only after the Opus file is verified
+#     (ffmpeg succeeded and the duration matches within 1 second).
 #   - Existing .opus files are never overwritten.
 #   - Incomplete conversions use a .tmp.opus file.
-#   - The script cancels if you quit Neovim without saving a changed list.
+#   - Quitting Neovim without saving a changed list on the first pass
+#     cancels everything.
 
 set -u
 set -o pipefail
 
-BITRATE="192k"
-
-# Keep originals by default.
-#
-# Change this to 1 only after you have tested the resulting Opus files and
-# confirmed that you no longer need the FLAC/WAV originals.
+BITRATE_K=192
 DELETE_ORIGINALS=1
+EXTS=(flac wav wave aif aiff aifc caf w64 ape wv tta m4a wma dsf dff)
 
-ROOT_DIRECTORY="${1:-.}"
+ROOT_DIRECTORY="$(pwd -P)"
 
-if ! command -v nvim >/dev/null 2>&1; then
-    printf 'Error: Neovim is not installed or not available in PATH.\n' >&2
-    exit 1
-fi
+for tool in nvim ffmpeg ffprobe numfmt awk find; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        printf 'Error: %s is not installed or not in PATH.\n' "$tool" >&2
+        exit 1
+    fi
+done
 
-if ! command -v ffmpeg >/dev/null 2>&1; then
-    printf 'Error: ffmpeg is not installed or not available in PATH.\n' >&2
-    exit 1
-fi
+probe()    { ffprobe -v error -select_streams a:0 -show_entries "stream=$1" -of csv=p=0 -- "$2" 2>/dev/null; }
+duration() { ffprobe -v error -show_entries format=duration -of csv=p=0 -- "$1" 2>/dev/null; }
+hs()       { numfmt --to=iec --suffix=B "$1"; }
 
-if ! ROOT_DIRECTORY="$(realpath -- "$ROOT_DIRECTORY")"; then
-    printf 'Error: could not resolve directory: %s\n' "${1:-.}" >&2
-    exit 1
-fi
-
-if [[ ! -d "$ROOT_DIRECTORY" ]]; then
-    printf 'Error: not a directory: %s\n' "$ROOT_DIRECTORY" >&2
-    exit 1
-fi
-
-FOLDER_LIST="$(mktemp --tmpdir opus-folders.XXXXXX.txt)"
-ORIGINAL_FOLDER_LIST="${FOLDER_LIST}.original"
-
-cleanup() {
-    rm -f -- "$FOLDER_LIST" "$ORIGINAL_FOLDER_LIST"
+is_lossless() {
+    case "$(probe codec_name "$1")" in
+        flac|alac|ape|wavpack|tta|wmalossless|mlp|truehd|pcm_*|dsd_*) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
+# find expression: ( -iname '*.flac' -o -iname '*.wav' ... )
+FIND_EXPR=( \( )
+for e in "${EXTS[@]}"; do
+    [[ ${#FIND_EXPR[@]} -gt 1 ]] && FIND_EXPR+=( -o )
+    FIND_EXPR+=( -iname "*.$e" )
+done
+FIND_EXPR+=( \) )
+
+FOLDER_LIST="$(mktemp --tmpdir opus-folders.XXXXXX.txt)"
+ALL_LIST="${FOLDER_LIST}.all"            # every candidate folder
+SNAPSHOT="${FOLDER_LIST}.snapshot"       # list as it was before Neovim opened
+SELECTED="${FOLDER_LIST}.selected"       # folders kept by the user
+
+cleanup() {
+    rm -f -- "$FOLDER_LIST" "$ALL_LIST" "$SNAPSHOT" "$SELECTED" "${FOLDER_LIST}.edit"
+}
 trap cleanup EXIT
 
-printf 'Searching for directories containing FLAC or WAV files...\n'
+printf 'Searching for directories containing lossless audio candidates...\n'
 
-# Build a unique list of directories containing at least one FLAC or WAV file.
-find "$ROOT_DIRECTORY" \
-    -type f \
-    \( -iname '*.flac' -o -iname '*.wav' \) \
-    -printf '%h\n' |
-    sort -u > "$FOLDER_LIST"
+find "$ROOT_DIRECTORY" -type f "${FIND_EXPR[@]}" -printf '%h\n' | sort -u > "$ALL_LIST"
 
-if [[ ! -s "$FOLDER_LIST" ]]; then
-    printf 'No FLAC or WAV files were found under:\n%s\n' "$ROOT_DIRECTORY"
+if [[ ! -s "$ALL_LIST" ]]; then
+    printf 'No lossless audio files were found under:\n%s\n' "$ROOT_DIRECTORY"
     exit 0
 fi
 
-FOLDER_COUNT="$(wc -l < "$FOLDER_LIST")"
+FOLDER_COUNT="$(wc -l < "$ALL_LIST")"
 
-# Add readable instructions at the start of the Neovim buffer.
-{
-    printf '# ┌────────────────────────────────────────────────────────────────────────────┐\n'
-    printf '# │ Opus conversion folder selection                                         │\n'
-    printf '# └────────────────────────────────────────────────────────────────────────────┘\n'
-    printf '#\n'
-    printf '# Keep a folder line to convert its FLAC/WAV files to Opus at %s.\n' "$BITRATE"
-    printf '# Delete a folder line to keep that folder in lossless FLAC/WAV format.\n'
-    printf '#\n'
-    printf '# Commands:\n'
-    printf '#   :wq  Save selected folders and continue to confirmation.\n'
-    printf '#   :q   Quit without changes and cancel conversion.\n'
-    printf '#   :q!  Quit without saving and cancel conversion.\n'
-    printf '#\n'
-    printf '# Lines beginning with # and empty lines are ignored.\n'
-    printf '# ────────────────────────────────────────────────────────────────────────────\n'
-    cat "$FOLDER_LIST"
-} > "${FOLDER_LIST}.edit"
+# Write the editable list: header, selected folders, then the rest commented.
+# $1 = file with the selected folders (one per line)
+write_list() {
+    local selected_file="$1"
+    {
+        printf '# Opus conversion folder selection\n'
+        printf '#\n'
+        printf '# Keep a folder line to convert its lossless files to Opus at %sk.\n' "$BITRATE_K"
+        printf '# Delete a folder line to leave that folder untouched.\n'
+        printf '#\n'
+        printf '#   :wq  Save the selection and continue to the review.\n'
+        printf '#   :q!  Quit without saving (first pass: cancels everything).\n'
+        printf '#\n'
+        printf '# Lines beginning with # and empty lines are ignored.\n'
+        printf '# ------------------------------------------------------------\n'
+        cat "$selected_file"
 
-mv -- "${FOLDER_LIST}.edit" "$FOLDER_LIST"
+        local rest
+        rest="$(grep -vxF -f "$selected_file" "$ALL_LIST" || true)"
+        if [[ -n "$rest" ]]; then
+            printf '\n# ---- Not selected (remove the leading "# " to add back) ----\n'
+            while IFS= read -r line; do
+                printf '# %s\n' "$line"
+            done <<< "$rest"
+        fi
+    } > "${FOLDER_LIST}.edit"
+    mv -- "${FOLDER_LIST}.edit" "$FOLDER_LIST"
+}
 
-# Preserve the unedited version. If it remains identical after Neovim closes,
-# no conversion will occur.
-cp -- "$FOLDER_LIST" "$ORIGINAL_FOLDER_LIST"
+# First pass: every candidate folder is selected
+cp -- "$ALL_LIST" "$SELECTED"
+write_list "$SELECTED"
 
-printf '\nFound %s directory/directories containing FLAC or WAV files.\n' "$FOLDER_COUNT"
-printf 'Opening selection list in Neovim...\n\n'
+printf '\nFound %s candidate directory/directories.\n' "$FOLDER_COUNT"
 
-# Visual improvements:
-# - Line numbers
-# - Current-line highlight
-# - No wrapping of long folder paths
-# - Comment lines use your Neovim Comment highlight group
-# - Folder paths use the Directory highlight group
-nvim \
-    -c 'setlocal number relativenumber cursorline nowrap' \
-    -c 'syntax clear' \
-    -c 'syntax match OpusSelectionComment /^#.*/' \
-    -c 'highlight default link OpusSelectionComment Comment' \
-    -c 'call matchadd("Directory", "^[^#[:space:]].*$")' \
-    "$FOLDER_LIST"
+first_pass=1
 
-NVIM_STATUS=$?
+###########################################################################
+# Edit -> review loop
+###########################################################################
 
-if [[ $NVIM_STATUS -ne 0 ]]; then
-    printf 'Neovim exited with status %s. No conversion started.\n' \
-        "$NVIM_STATUS" >&2
-    exit 1
-fi
+while true; do
+    printf 'Opening selection list in Neovim...\n\n'
+    cp -- "$FOLDER_LIST" "$SNAPSHOT"
 
-# If the file was not changed and saved, cancel.
-#
-# This covers:
-#   :q
-#   :q!
-#   Opening Neovim, making no changes, then using :wq
-if cmp -s -- "$FOLDER_LIST" "$ORIGINAL_FOLDER_LIST"; then
-    printf '\nNo changed folder selection was saved. Conversion cancelled.\n'
-    printf 'To convert folders, delete unwanted folder lines and use :wq.\n'
-    exit 0
-fi
+    nvim \
+        -c 'setlocal number relativenumber cursorline nowrap' \
+        -c 'syntax clear' \
+        -c 'syntax match OpusSelectionComment /^#.*/' \
+        -c 'highlight default link OpusSelectionComment Comment' \
+        -c 'call matchadd("Directory", "^[^#[:space:]].*$")' \
+        "$FOLDER_LIST"
 
-# Count the selected folder lines after editing.
-SELECTED_FOLDERS="$(
-    grep -cvE '^[[:space:]]*(#|$)' "$FOLDER_LIST" || true
-)"
+    NVIM_STATUS=$?
 
-if [[ "$SELECTED_FOLDERS" -eq 0 ]]; then
-    printf '\nNo folders remain selected. Conversion cancelled.\n'
-    exit 0
-fi
+    if [[ $NVIM_STATUS -ne 0 ]]; then
+        printf 'Neovim exited with status %s. No conversion started.\n' "$NVIM_STATUS" >&2
+        exit 1
+    fi
 
-printf '\nSelected folders for conversion: %s\n' "$SELECTED_FOLDERS"
-printf 'Opus bitrate: %s\n' "$BITRATE"
-
-if [[ "$DELETE_ORIGINALS" -eq 1 ]]; then
-    printf 'Original FLAC/WAV files: WILL BE DELETED after successful conversion.\n'
-else
-    printf 'Original FLAC/WAV files: will be retained.\n'
-fi
-
-printf '\nProceed with conversion? [y/N] '
-
-read -r confirmation
-
-case "$confirmation" in
-    y|Y|yes|YES|Yes)
-        ;;
-    *)
-        printf 'Conversion cancelled.\n'
+    if [[ $first_pass -eq 1 ]] && cmp -s -- "$FOLDER_LIST" "$SNAPSHOT"; then
+        printf '\nNo changed folder selection was saved. Conversion cancelled.\n'
+        printf 'To convert folders, delete unwanted folder lines and use :wq.\n'
         exit 0
-        ;;
-esac
+    fi
+    first_pass=0
 
+    # Selected folders = non-comment, non-blank lines
+    grep -vE '^[[:space:]]*(#|$)' "$FOLDER_LIST" > "$SELECTED" || true
+
+    #######################################################################
+    # Review: build the plan (folder -> lossless files) and estimate sizes
+    #######################################################################
+
+    plan_files=()
+    review_lines=()
+    grand_bytes=0
+    grand_dur=0
+    review_folders=0
+    missing_folders=()
+    empty_folders=()
+
+    printf '\nAnalysing selected folders (this can take a moment)...\n'
+
+    while IFS= read -r folder || [[ -n "$folder" ]]; do
+        [[ -z "$folder" ]] && continue
+
+        if [[ ! -d "$folder" ]]; then
+            missing_folders+=("$folder")
+            continue
+        fi
+
+        f_bytes=0; f_dur=0; f_count=0
+
+        while IFS= read -r -d '' audio_file; do
+            is_lossless "$audio_file" || continue
+            b=$(stat -c %s -- "$audio_file")
+            d=$(duration "$audio_file"); d=${d:-0}
+            f_bytes=$((f_bytes + b))
+            f_dur=$(awk -v a="$f_dur" -v b="$d" 'BEGIN{printf "%.3f", a+b}')
+            f_count=$((f_count + 1))
+            plan_files+=("$audio_file")
+        done < <(find "$folder" -maxdepth 1 -type f "${FIND_EXPR[@]}" -print0 | sort -z)
+
+        if [[ $f_count -eq 0 ]]; then
+            empty_folders+=("$folder")
+            continue
+        fi
+
+        f_est=$(awk -v d="$f_dur" -v k="$BITRATE_K" 'BEGIN{printf "%.0f", d*k*1000/8}')
+        grand_bytes=$((grand_bytes + f_bytes))
+        grand_dur=$(awk -v a="$grand_dur" -v b="$f_dur" 'BEGIN{printf "%.3f", a+b}')
+        review_folders=$((review_folders + 1))
+
+        review_lines+=("$(printf '%9s -> ~%-9s %3d file(s)  %s' \
+            "$(hs "$f_bytes")" "$(hs "$f_est")" "$f_count" "$folder")")
+    done < "$SELECTED"
+
+    if [[ ${#plan_files[@]} -eq 0 ]]; then
+        printf '\nNo lossless files in the selected folders. Nothing to convert.\n'
+        read -r -p 'Edit the list again? [Y/n] ' again
+        if [[ "$again" =~ ^[Nn] ]]; then
+            printf 'Conversion cancelled.\n'
+            exit 0
+        fi
+        write_list "$SELECTED"
+        continue
+    fi
+
+    grand_est=$(awk -v d="$grand_dur" -v k="$BITRATE_K" 'BEGIN{printf "%.0f", d*k*1000/8}')
+    saved=$((grand_bytes - grand_est))
+    pct=$(awk -v a="$grand_bytes" -v b="$grand_est" 'BEGIN{printf "%.0f", a>0 ? (a-b)*100/a : 0}')
+
+    printf '\n================================================================================\n'
+    printf 'REVIEW: folders that will be converted to Opus (VBR %sk)\n' "$BITRATE_K"
+    printf '================================================================================\n'
+    printf '%9s    %-10s %-11s %s\n' "LOSSLESS" "OPUS (est)" "FILES" "FOLDER"
+    printf '%s\n' "${review_lines[@]}"
+
+    if [[ ${#empty_folders[@]} -gt 0 ]]; then
+        printf '\nNo lossless files (will be skipped):\n'
+        printf '  %s\n' "${empty_folders[@]}"
+    fi
+    if [[ ${#missing_folders[@]} -gt 0 ]]; then
+        printf '\nFolders that no longer exist (will be skipped):\n'
+        printf '  %s\n' "${missing_folders[@]}"
+    fi
+
+    printf '\n--------------------------------------------------------------------------------\n'
+    printf 'Folders:                 %d\n' "$review_folders"
+    printf 'Files:                   %d\n' "${#plan_files[@]}"
+    printf 'Current lossless size:   %s\n' "$(hs "$grand_bytes")"
+    printf 'Estimated Opus size:     ~%s\n' "$(hs "$grand_est")"
+    if [[ $saved -gt 0 ]]; then
+        printf 'Estimated space saved:   ~%s (~%s%%)\n' "$(hs "$saved")" "$pct"
+    fi
+    printf '(Estimates use duration x %sk and ignore cover art; real sizes vary.)\n' "$BITRATE_K"
+
+    if [[ "$DELETE_ORIGINALS" -eq 1 ]]; then
+        printf '\nOriginal lossless files: WILL BE DELETED after verified conversion.\n'
+    else
+        printf '\nOriginal lossless files: will be retained.\n'
+    fi
+
+    printf '\nProceed with conversion?\n'
+    printf '  y = convert   N/Enter = back to the folder list   q = quit\n'
+    read -r -p '[y/N/q] ' confirmation
+
+    case "$confirmation" in
+        y|Y|yes|YES|Yes)
+            break
+            ;;
+        q|Q|quit|QUIT)
+            printf 'Conversion cancelled.\n'
+            exit 0
+            ;;
+        *)
+            printf '\nReturning to the folder list. Your selection is preserved.\n'
+            write_list "$SELECTED"
+            ;;
+    esac
+done
+
+###########################################################################
+# Conversion
+###########################################################################
+
+# Return codes: 0 converted, 1 failed, 2 skipped
 convert_file() {
-    local input="$1"
-    local output
-    local temporary
+    local input="$1" output temporary in_d out_d chans
+    local mf=()
 
     output="${input%.*}.opus"
     temporary="${input%.*}.tmp.opus"
 
-    # Do not overwrite existing conversions.
     if [[ -e "$output" ]]; then
         printf 'SKIP: Opus file already exists:\n  %s\n' "$output"
         return 2
     fi
 
-    # Avoid touching a previous incomplete conversion without review.
     if [[ -e "$temporary" ]]; then
         printf 'SKIP: temporary output already exists:\n  %s\n' "$temporary"
         return 2
     fi
 
+    chans="$(probe channels "$input")"
+    [[ "${chans:-2}" -gt 2 ]] && mf=(-mapping_family 1)
+
     printf 'CONVERTING:\n  %s\n' "$input"
 
-    if ffmpeg \
-        -hide_banner \
-        -nostdin \
-        -i "$input" \
-        -map 0:a:0 \
-        -map_metadata 0 \
-        -c:a libopus \
-        -b:a "$BITRATE" \
-        -vbr on \
-        "$temporary"; then
+    if ffmpeg -hide_banner -nostdin -v error -i "$input" \
+        -map 0:a:0 -map_metadata 0 \
+        -c:a libopus -b:a "${BITRATE_K}k" -vbr on \
+        -application audio -compression_level 10 "${mf[@]}" \
+        -f opus "$temporary"; then
 
-        mv -- "$temporary" "$output"
+        in_d="$(duration "$input")"
+        out_d="$(duration "$temporary")"
 
-        printf 'DONE:\n  %s\n' "$output"
+        if [[ -s "$temporary" && -n "$in_d" && -n "$out_d" ]] &&
+           awk -v a="$in_d" -v b="$out_d" \
+               'BEGIN{d=a-b; if(d<0)d=-d; exit !(d<1.0)}'; then
 
-        if [[ "$DELETE_ORIGINALS" -eq 1 ]]; then
-            rm -- "$input"
-            printf 'REMOVED ORIGINAL:\n  %s\n' "$input"
+            mv -- "$temporary" "$output"
+            printf 'DONE:\n  %s\n' "$output"
+
+            if [[ "$DELETE_ORIGINALS" -eq 1 ]]; then
+                rm -- "$input"
+                printf 'REMOVED ORIGINAL:\n  %s\n' "$input"
+            fi
+            return 0
         fi
-
-        return 0
+        printf 'VERIFICATION FAILED (original kept):\n  %s\n' "$input" >&2
+    else
+        printf 'FAILED:\n  %s\n' "$input" >&2
     fi
 
-    printf 'FAILED:\n  %s\n' "$input" >&2
     rm -f -- "$temporary"
     return 1
 }
 
-processed_folders=0
 converted_files=0
 skipped_files=0
 failed_files=0
+current_folder=""
 
-printf '\nStarting conversion...\n\n'
+printf '\nStarting conversion...\n'
 
-while IFS= read -r folder || [[ -n "$folder" ]]; do
-    # Ignore headings, comments, and empty lines.
-    [[ -z "$folder" ]] && continue
-    [[ "$folder" == \#* ]] && continue
+for audio_file in "${plan_files[@]}"; do
+    folder="$(dirname -- "$audio_file")"
 
-    if [[ ! -d "$folder" ]]; then
-        printf 'WARNING: folder no longer exists, skipping:\n  %s\n' \
-            "$folder" >&2
-        continue
+    if [[ "$folder" != "$current_folder" ]]; then
+        current_folder="$folder"
+        printf '\n================================================================================\n'
+        printf 'FOLDER:\n  %s\n' "$folder"
+        printf '================================================================================\n'
     fi
 
-    printf '\n%s\n' \
-        '================================================================================'
-    printf 'FOLDER:\n  %s\n' "$folder"
-    printf '%s\n' \
-        '================================================================================'
+    convert_file "$audio_file"
+    case $? in
+        0) converted_files=$((converted_files + 1)) ;;
+        2) skipped_files=$((skipped_files + 1)) ;;
+        *) failed_files=$((failed_files + 1)) ;;
+    esac
+done
 
-    folder_has_audio=0
-
-    while IFS= read -r -d '' audio_file; do
-        folder_has_audio=1
-
-        if convert_file "$audio_file"; then
-            converted_files=$((converted_files + 1))
-        else
-            status=$?
-
-            if [[ $status -eq 2 ]]; then
-                skipped_files=$((skipped_files + 1))
-            else
-                failed_files=$((failed_files + 1))
-            fi
-        fi
-    done < <(
-        find "$folder" \
-            -maxdepth 1 \
-            -type f \
-            \( -iname '*.flac' -o -iname '*.wav' \) \
-            -print0
-    )
-
-    if [[ "$folder_has_audio" -eq 1 ]]; then
-        processed_folders=$((processed_folders + 1))
-    fi
-done < "$FOLDER_LIST"
-
-printf '\n%s\n' \
-    '================================================================================'
+printf '\n================================================================================\n'
 printf 'CONVERSION SUMMARY\n'
-printf '%s\n' \
-    '================================================================================'
-printf 'Folders processed: %s\n' "$processed_folders"
+printf '================================================================================\n'
+printf 'Folders processed: %s\n' "$review_folders"
 printf 'Files converted: %s\n' "$converted_files"
 printf 'Files skipped because .opus already exists: %s\n' "$skipped_files"
 printf 'Files that failed: %s\n' "$failed_files"
 
 if [[ "$DELETE_ORIGINALS" -eq 1 ]]; then
-    printf 'Original FLAC/WAV files: removed after successful conversion\n'
+    printf 'Original lossless files: removed after verified conversion\n'
 else
-    printf 'Original FLAC/WAV files: retained\n'
+    printf 'Original lossless files: retained\n'
 fi

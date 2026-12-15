@@ -1,40 +1,103 @@
 #!/usr/bin/env bash
-
+# Convert lossless audio in the CURRENT folder only to Opus,
+# then delete the originals (after verification).
+# Usage: flac2opus [-y]   (-y = skip the confirmation prompt)
 set -u
+shopt -s nullglob nocaseglob extglob
 
-BITRATE="192k"
+BITRATE_K=192            # VBR target, in kbps
+ASSUME_YES=0
 
-fd --type f --extension flac --extension wav --print0 |
-while IFS= read -r -d '' input; do
+while getopts "yh" o; do
+    case $o in
+        y) ASSUME_YES=1 ;;
+        h) sed -n '2,4p' "$0"; exit 0 ;;
+        *) exit 1 ;;
+    esac
+done
+
+for t in ffmpeg ffprobe numfmt awk; do
+    command -v "$t" >/dev/null || { echo "Missing: $t" >&2; exit 1; }
+done
+
+probe()    { ffprobe -v error -select_streams a:0 -show_entries "stream=$1" -of csv=p=0 -- "$2" 2>/dev/null; }
+duration() { ffprobe -v error -show_entries format=duration -of csv=p=0 -- "$1" 2>/dev/null; }
+hs()       { numfmt --to=iec --suffix=B "$1"; }
+
+is_lossless() {
+    case "$(probe codec_name "$1")" in
+        flac|alac|ape|wavpack|tta|wmalossless|mlp|truehd|pcm_*|dsd_*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# --- collect lossless files in this folder ---
+files=()
+for f in ./*.@(flac|wav|wave|aif|aiff|aifc|caf|w64|ape|wv|tta|m4a|wma|dsf|dff); do
+    [[ -f "$f" ]] && is_lossless "$f" && files+=("$f")
+done
+
+if [[ ${#files[@]} -eq 0 ]]; then
+    echo "No lossless audio files found in $(pwd)."
+    exit 0
+fi
+
+total_bytes=0; total_dur=0
+echo "Folder: $(pwd)"
+echo
+for f in "${files[@]}"; do
+    b=$(stat -c %s -- "$f"); d=$(duration "$f"); d=${d:-0}
+    total_bytes=$((total_bytes + b))
+    total_dur=$(awk -v a="$total_dur" -v b="$d" 'BEGIN{printf "%.3f", a+b}')
+    printf '  %-60s %10s\n' "${f#./}" "$(hs "$b")"
+done
+est=$(awk -v d="$total_dur" -v k="$BITRATE_K" 'BEGIN{printf "%.0f", d*k*1000/8}')
+
+echo
+echo "Files:                ${#files[@]}"
+echo "Current size:         $(hs "$total_bytes")"
+echo "Estimated Opus size:  ~$(hs "$est")  (VBR, ${BITRATE_K} kbps)"
+echo "Originals:            WILL BE DELETED after verified conversion"
+echo
+
+if [[ $ASSUME_YES -ne 1 ]]; then
+    read -r -p "Proceed? [y/N] " ans
+    [[ "$ans" =~ ^[Yy]([Ee][Ss])?$ ]] || { echo "Cancelled."; exit 0; }
+fi
+
+ok=0; failed=0; skipped=0
+
+for input in "${files[@]}"; do
     output="${input%.*}.opus"
     temporary="${input%.*}.tmp.opus"
 
-    # Do not overwrite an existing Opus conversion.
     if [[ -e "$output" ]]; then
-        printf 'SKIP: output already exists: %s\n' "$output"
-        continue
+        printf 'SKIP (opus exists): %s\n' "$input"; skipped=$((skipped+1)); continue
     fi
+    rm -f -- "$temporary"
+
+    chans=$(probe channels "$input")
+    mf=(); [[ "${chans:-2}" -gt 2 ]] && mf=(-mapping_family 1)   # surround
 
     printf 'CONVERTING: %s\n' "$input"
 
-    if ffmpeg \
-        -hide_banner \
-        -nostdin \
-        -i "$input" \
-        -map 0:a:0 \
-        -map_metadata 0 \
-        -c:a libopus \
-        -b:a "$BITRATE" \
-        -vbr on \
-        "$temporary"; then
+    ffmpeg -hide_banner -nostdin -v error -y -i "$input" \
+        -map 0:a:0 -map_metadata 0 \
+        -c:a libopus -b:a "${BITRATE_K}k" -vbr on \
+        -application audio -compression_level 10 "${mf[@]}" \
+        -f opus "$temporary"
+    status=$?
 
+    in_d=$(duration "$input"); out_d=$(duration "$temporary")
+    if [[ $status -eq 0 && -s "$temporary" && -n "$in_d" && -n "$out_d" ]] &&
+       awk -v a="$in_d" -v b="$out_d" 'BEGIN{d=a-b; if(d<0)d=-d; exit !(d<1.0)}'; then
         mv -- "$temporary" "$output"
-
         rm -- "$input"
-
-        printf 'DONE: %s\n' "$output"
+        printf 'DONE: %s\n' "$output"; ok=$((ok+1))
     else
-        printf 'FAILED: %s\n' "$input" >&2
         rm -f -- "$temporary"
+        printf 'FAILED (original kept): %s\n' "$input" >&2; failed=$((failed+1))
     fi
 done
+
+printf '\nConverted: %d  Skipped: %d  Failed: %d\n' "$ok" "$skipped" "$failed"

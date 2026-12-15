@@ -1,9 +1,79 @@
 #!/usr/bin/env bash
+# cdrip - rip audio CDs with whipper (CD-R support, MusicBrainz match or unmatched fallback)
+
+STATE_BASE="${XDG_STATE_HOME:-$HOME/.local/state}/cdrip"
+
 DEV=/dev/sr0
 DEST="$HOME/Music"
-LOG="$DEST/_rip_logs"
-CONFIRM=1        # 1 = ask to confirm metadata, 0 = automatic (uses the first match)
-mkdir -p "$LOG"
+LOG="$STATE_BASE/logs"
+UNMATCHED=""       # empty = <dest>/unmatched (set after option parsing)
+CONFIRM=1          # 1 = ask to confirm metadata, 0 = automatic (first match)
+FORCE_CDR=0        # 1 = always pass --cdr
+ALLOW_UNKNOWN=1    # 1 = rip unmatched discs with -U
+FORCE_REL=""
+
+usage() {
+    cat <<EOF
+cdrip - rip audio CDs with whipper
+
+USAGE
+  $(basename "$0") [options]
+
+OPTIONS
+  -c            Always allow CD-Rs (--cdr). Default: auto-detect via udev.
+  -y            Do not ask for confirmation; use the first MusicBrainz match.
+  -n            Do NOT rip discs without a MusicBrainz match.
+                Default: rip them with --unknown.
+  -R <mbid>     Use this MusicBrainz release ID (skips lookup and prompts).
+  -d <device>   CD drive (default: $DEV).
+  -o <dir>      Destination for matched albums (default: $DEST).
+  -l <dir>      Log directory (default: $LOG).
+  -m <dir>      Directory for unmatched rips (default: <dest>/unmatched).
+  -h, --help    Show this help and exit.
+
+NOTES
+  - Logs are NOT written to the music folder.
+  - Unmatched rips go to <dest>/unmatched/<timestamp>.
+  - Per-album whipper files (.log, .cue, .m3u, .toc) stay with the album.
+  - Problems are recorded in <log dir>/_problems.txt.
+  - The script loops: insert a disc, it rips and ejects, then waits for the next.
+
+EXAMPLES
+  $(basename "$0")                      Auto-detect CD-Rs, ask to confirm matches
+  $(basename "$0") -c                   Force CD-R mode
+  $(basename "$0") -c -R <release-mbid> Rip a CD-R against a specific release
+  $(basename "$0") -y -n                Unattended; skip discs with no match
+EOF
+}
+
+# Translate --help into -h (getopts handles short options only)
+for arg in "$@"; do
+    shift
+    case "$arg" in
+        --help) set -- "$@" "-h" ;;
+        *)      set -- "$@" "$arg" ;;
+    esac
+done
+
+while getopts "cynR:d:o:l:m:h" opt; do
+    case "$opt" in
+        c) FORCE_CDR=1 ;;
+        y) CONFIRM=0 ;;
+        n) ALLOW_UNKNOWN=0 ;;
+        R) FORCE_REL="$OPTARG" ;;
+        d) DEV="$OPTARG" ;;
+        o) DEST="$OPTARG" ;;
+        l) LOG="$OPTARG" ;;
+        m) UNMATCHED="$OPTARG" ;;
+        h) usage; exit 0 ;;
+        *) usage >&2; exit 1 ;;
+    esac
+done
+
+# Default unmatched folder lives inside the destination
+UNMATCHED="${UNMATCHED:-$DEST/unmatched}"   # <-- unmatched folder name
+
+mkdir -p "$LOG" "$UNMATCHED" "$DEST"
 
 media_present() {
     udevadm info -q property "$DEV" 2>/dev/null | grep -q '^ID_CDROM_MEDIA=1'
@@ -11,6 +81,9 @@ media_present() {
 audio_tracks() {
     udevadm info -q property "$DEV" 2>/dev/null \
         | sed -n 's/^ID_CDROM_MEDIA_TRACK_COUNT_AUDIO=//p'
+}
+is_cdr() {
+    udevadm info -q property "$DEV" 2>/dev/null | grep -q '^ID_CDROM_MEDIA_CD_R=1'
 }
 
 while true; do
@@ -27,12 +100,27 @@ while true; do
     STAMP=$(date +%Y%m%d_%H%M%S)
     echo "Disc: $NTRACKS audio tracks"
 
+    # --- CD-R handling ---
+    CDR=()
+    if [ "$FORCE_CDR" = 1 ] || is_cdr; then
+        CDR=(--cdr)
+        echo "CD-R mode enabled (--cdr)"
+    fi
+
     # --- Metadata lookup ---
-    whipper cd -d "$DEV" info 2>&1 | tee "$LOG/$STAMP.info.txt"
-    mapfile -t RELS < <(sed -n 's/^Release *: *//p' "$LOG/$STAMP.info.txt")
+    RELS=()
+    if [ -n "$FORCE_REL" ]; then
+        RELS=("$FORCE_REL")
+        echo "Using forced release: $FORCE_REL"
+    else
+        whipper cd -d "$DEV" info "${CDR[@]}" 2>&1 | tee "$LOG/$STAMP.info.txt"
+        mapfile -t RELS < <(sed -n 's/^Release *: *//p' "$LOG/$STAMP.info.txt")
+    fi
 
     RELID=""
-    if [ ${#RELS[@]} -eq 0 ]; then
+    if [ -n "$FORCE_REL" ]; then
+        RELID="$FORCE_REL"
+    elif [ ${#RELS[@]} -eq 0 ]; then
         echo ">> No MusicBrainz match found."
     elif [ ${#RELS[@]} -eq 1 ]; then
         RELID=${RELS}
@@ -62,16 +150,23 @@ while true; do
     EXTRA=()
     if [ -n "$RELID" ]; then
         EXTRA=(-R "$RELID")
-    else
-        OUTDIR="$DEST/_unmatched/$STAMP"
+    elif [ "$ALLOW_UNKNOWN" = 1 ]; then
+        OUTDIR="$UNMATCHED/$STAMP"
         EXTRA=(-U)
         mkdir -p "$OUTDIR"
         echo "$STAMP - ripped without verified metadata -> $OUTDIR" | tee -a "$LOG/_problems.txt"
+    else
+        echo "$STAMP - skipped: no metadata and -n set" | tee -a "$LOG/_problems.txt"
+        eject "$DEV"
+        while media_present; do sleep 3; done
+        sleep 3
+        continue
     fi
 
     # --- Rip ---
     touch "$LOG/.start"
     whipper -e never cd -d "$DEV" rip \
+        "${CDR[@]}" \
         -O "$OUTDIR" \
         --track-template '%A - %d/%t. %a - %n' \
         --disc-template  '%A - %d/%A - %d' \
@@ -82,7 +177,7 @@ while true; do
 
     # --- Result check ---
     RIPLOG=$(find "$OUTDIR" -maxdepth 2 -name '*.log' -newer "$LOG/.start" 2>/dev/null | head -n1)
-    if [ $RC -ne 0 ]; then
+    if [ "$RC" -ne 0 ]; then
         echo "$STAMP - whipper exit $RC" | tee -a "$LOG/_problems.txt"
     elif [ -n "$RIPLOG" ] && grep -qi 'no errors occurred' "$RIPLOG"; then
         echo "OK: $(basename "$(dirname "$RIPLOG")")"

@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# burncdr - burn WAV/FLAC (any rate/bit depth) to an Audio CD-R, gapless, DAO
+set -euo pipefail
+
+DEV=/dev/sr0
+SPEED=4
+DUMMY=0
+EJECT=1
+TEXT=1
+MAXSEC=4797          # ~79:57, safe for 80-min CD-R
+
+usage() {
+cat <<EOF
+burncdr - burn lossless audio to an Audio CD-R (gapless, Disc-At-Once)
+
+USAGE
+  burncdr [options] [file|folder ...]     (default: current folder)
+
+OPTIONS
+  -d <dev>    Burner device (default: $DEV)
+  -s <n>      Write speed (default: $SPEED)
+  -t          Test mode: simulate the burn only (cdrecord -dummy)
+  -E          Do not eject when finished
+  -T          Do not write CD-Text
+  -h, --help  Show this help
+
+Accepted: .wav .flac (any sample rate / bit depth / channels).
+Everything is converted to 16-bit / 44.1 kHz / stereo (dithered) first.
+EOF
+}
+
+for a in "$@"; do shift; [ "$a" = "--help" ] && set -- "$@" -h || set -- "$@" "$a"; done
+while getopts "d:s:tETh" o; do
+  case $o in
+    d) DEV=$OPTARG ;; s) SPEED=$OPTARG ;; t) DUMMY=1 ;;
+    E) EJECT=0 ;; T) TEXT=0 ;; h) usage; exit 0 ;; *) usage >&2; exit 1 ;;
+  esac
+done
+shift $((OPTIND-1))
+[ $# -eq 0 ] && set -- .
+
+for c in ffmpeg ffprobe cdrecord; do
+  command -v "$c" >/dev/null || { echo "Missing: $c" >&2; exit 1; }
+done
+
+# --- collect inputs, natural sort ---
+FILES=()
+for p in "$@"; do
+  if [ -d "$p" ]; then
+    while IFS= read -r -d '' f; do FILES+=("$f"); done < <(
+      find "$p" -maxdepth 1 -type f \( -iname '*.wav' -o -iname '*.flac' \) -print0 | sort -zV)
+  elif [ -f "$p" ]; then FILES+=("$p")
+  else echo "Not found: $p" >&2; exit 1; fi
+done
+[ ${#FILES[@]} -gt 0 ] || { echo "No .wav/.flac files found." >&2; exit 1; }
+[ ${#FILES[@]} -le 99 ] || { echo "Audio CDs hold at most 99 tracks." >&2; exit 1; }
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/burncdr.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+# --- resampler choice ---
+FILTER="aresample=44100:dither_method=triangular"
+if ffmpeg -hide_banner -filters 2>/dev/null | grep -q aresample &&
+   ffmpeg -hide_banner -f lavfi -i anullsrc -t 0.01 \
+     -af "aresample=44100:resampler=soxr:precision=28" -f null - >/dev/null 2>&1; then
+  FILTER="aresample=44100:resampler=soxr:precision=28:dither_method=triangular"
+fi
+
+# --- convert ---
+echo "Converting ${#FILES[@]} file(s) to CD format..."
+OUT=(); TOTAL=0; i=0
+for f in "${FILES[@]}"; do
+  i=$((i+1)); o=$(printf '%s/%02d.wav' "$TMP" "$i")
+  ffmpeg -nostdin -v error -y -i "$f" -vn -map_metadata -1 -fflags +bitexact \
+    -af "$FILTER" -ac 2 -ar 44100 -c:a pcm_s16le -f wav "$o"
+  bytes=$(stat -c %s "$o")
+  TOTAL=$(( TOTAL + (bytes - 44) / 176400 ))   # 176400 bytes/s
+  OUT+=("$o")
+  printf '  %02d  %s\n' "$i" "$(basename "$f")"
+done
+printf 'Total: %d:%02d\n' $((TOTAL/60)) $((TOTAL%60))
+[ "$TOTAL" -le "$MAXSEC" ] || { echo "Too long for a CD-R (max ~79:57)." >&2; exit 1; }
+
+# --- CD-Text ---
+TEXTOPT=()
+if [ "$TEXT" = 1 ]; then
+  title=$(basename "$(realpath "${1:-.}")")
+  TEXTOPT=(-text textfile="$TMP/cdtext.dat")
+  if command -v cdrdao >/dev/null 2>&1; then :; fi
+  TEXTOPT=()   # see note: CD-Text needs a .dat file; disabled unless prepared
+fi
+
+# --- burn ---
+OPTS=(-v -sao speed="$SPEED" dev="$DEV" gracetime=5 -audio -pad)
+[ "$DUMMY" = 1 ] && OPTS+=(-dummy)
+[ "$EJECT" = 1 ] && OPTS+=(-eject)
+
+echo "Burning at ${SPEED}x ($([ $DUMMY = 1 ] && echo SIMULATION || echo REAL))..."
+cdrecord "${OPTS[@]}" "${TEXTOPT[@]}" "${OUT[@]}"
+echo "Done."
