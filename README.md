@@ -42,9 +42,10 @@ The system is built around the keyboard, plain text and small scripts that each 
 3. `flac2opus`, `flac2mp3` and `nvimselectopusconvert` make lossy copies of lossless files, with verification and confirmation before the originals are deleted.
 4. MPD and rmpc play the library on the PC, with `mpf` and `fuzzmpd` for quick queueing.
 5. Listening is scrobbled to Libre.fm and to a local log. `sfm` summarises that log, and `albumlog` keeps an album diary and wishlist.
-6. `cdrburn` writes gapless audio CD-Rs, and `cdrbkp` backs up data CD-Rs.
+6. `cdrburn` writes gapless audio CD-Rs.
+7. `cdrbkp` backs up data CD-Rs.
 
-**Everyday tasks.** `fuzzel` is the launcher, and the `fuzz*` scripts add menus for passwords, power, recording, games and MPD. `printscan` handles the printer and scanner. Photo, video and PDF helpers cover batch work. `open` sends any file to the right program, from lf, fzf or Neovim. Weather popups open on both machines.
+**Everyday tasks.** `fuzzel` is the launcher, and the `fuzz*` scripts add menus for passwords, power, recording, games and MPD. `printscan` handles the printer and scanner. Photo, video and PDF helpers cover batch work. `open` sends any file to the right program, from lf, fzf or Neovim. There are also calendar and weather popups invoked via Sway keybindings.
 
 **Two machines, one repository.** The `.pc` and `.laptop` variants, per-machine shell files, a CPU check in the installer and `pkglist` keep both machines reproducible from the same repository.
 
@@ -57,10 +58,10 @@ The system is built around the keyboard, plain text and small scripts that each 
 | `config/*/*.pc`, `*.laptop` | Machine variants. The installer links the one that matches |
 | `packages/` | `repo-<machine>.txt` and `aur-<machine>.txt`, generated with `bin/pkglist` |
 | `share/` | Desktop entries and sounds, linked into `~/.local/share` |
-| `etc/` | NetworkManager dispatcher scripts. Not linked automatically |
+| `etc/` | NetworkManager dispatcher scripts. Not installed automatically |
 | `zshenv` | Environment, linked to `~/.zshenv` |
 
-`~/.local/bin` holds the tools cloned into `~/.local/src` (`albumlog`, `audioedit`) and the `preview` link used by lf and fzf.
+`~/.local/bin` holds the tools cloned into `~/.local/src` (`albumlog`, `audioedit`) and the `preview` link used by lf and fzf (which is stored inside the lf config folder).
 
 ## Environment
 
@@ -93,7 +94,7 @@ The system is built around the keyboard, plain text and small scripts that each 
   - Vimwiki notes in a synced vault, with autosave and Markor-compatible `todo.txt`.
   - The vault path is the first existing entry of a list in `init.lua`.
 - **Scrobbling:** mpv's `music` profile (`mm` alias) loads a Libre.fm scrobbler script that queues scrobbles offline. Credentials are kept out of the repository.
-- **Laptop:** battery alerts through `batsignal`, idle suspend after 600 s, display-mode keys (`F1` to `F3`), and no TLP stack.
+- **Laptop:** battery alerts through `batsignal`, idle suspend after 600 s, display-mode keys (`F1` to `F3`), no TLP stack.
 - **PC:** two-monitor layout with monitor focus and move keys, MPD with rmpc, and screens off after 300 s with no suspend.
 
 ## Scripts in `bin/`
@@ -118,10 +119,8 @@ The system is built around the keyboard, plain text and small scripts that each 
 |---|---|
 | `mpf` | MPD menu with mpc and fzf: queue, play next, playlists, random picks |
 | `fuzzmpd` | Artist and album picked with fuzzel, then played in MPD |
-| `librefmscrobbler` | Scrobbles an album folder to Libre.fm and the mpdscribble log (`librefm`) |
-| `sfm` | Top tracks and artists from the scrobble log, by period |
-| `umpv` | mpv's single-instance launcher |
-| `fzfpreview` | fzf preview wrapper that also plays audio |
+| `librefmscrobbler` | Manually scrobbles an album folder to Libre.fm and the mpdscribble log by reading its metadata |
+| `sfm` | Top tracks and artists from the mpdscribble log, by period |
 
 ### Menus and desktop
 
@@ -134,8 +133,6 @@ The system is built around the keyboard, plain text and small scripts that each 
 | `itoggle` | Toggles idle management |
 | `datetimeweather`, `fullweather` | Date, calendar and weather popups (both machines) |
 | `open` | Opens a file in the right program by type |
-| `share` | Uploads a chosen file to the public host 0x0.st and copies the link |
-| `sm` | Opens another terminal |
 | `webcam` | Shows the webcam in mpv |
 
 ### tmux workspace
@@ -156,12 +153,8 @@ The system is built around the keyboard, plain text and small scripts that each 
 | `normalizefilesnames` | Repairs mojibake in file names, with a preview before renaming |
 | `findphotoduplicates` | Reports exact duplicate photos, by folder |
 | `compresskodak`, `cybershotimagesvariations` | Image resizing and camera-style variations |
-| `marcarimagensvendas` | Adds a seller watermark to photos |
 | `compressvideos`, `reduztamvideocybershot`, `reduzmuitotamvideoxaiomi` | Video compression |
 | `reduztampdf` | PDF compression with Ghostscript |
-| `gerarcardsverticais` | Makes vertical 9:16 text cards, written in Neovim |
-| `md2docx` | Converts Markdown to DOCX with Pandoc and an optional template |
-| `clearia` | Deletes torrent, xml, sqlite and thumb files recursively; destructive, matches by loose name |
 
 ### System
 
@@ -172,9 +165,6 @@ The system is built around the keyboard, plain text and small scripts that each 
 | `getdotfilessymlinks` | Lists symlinks in `~/.config` that point into the dotfiles |
 | `syncthingtoggle` | Starts or stops Syncthing |
 | `printscan` | Menu for printing and scanning on the Epson L3250 |
-| `printersetup` | NetworkManager dispatcher logic that updates the printer's IP |
-| `mks` | Creates an executable file |
-| `abc` | Prints the alphabet |
 
 ## Cheatsheets
 
