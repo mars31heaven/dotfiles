@@ -11,14 +11,21 @@
 #                      (regenerate with bin/pkglist)
 #   - new symlink   -> add a line to a LINKS_* list
 #   - new service   -> SYSTEMD_* lists, or the PKGS_ARTIX_* / RUNIT_* lists
+#
+# etc/ is kept for reference and is NOT installed by this script.
+# Log of each run: ~/.cache/dotfiles-install.log
 # ============================================================
 
-set -euo pipefail
+set -Eeuo pipefail
 
 DOTFILES="$HOME/.dotfiles"
 SRC_DIR="$HOME/.local/src"
 BIN_DIR="$HOME/.local/bin"
 SHARE_DIR="$HOME/.local/share"
+LOG_FILE="$HOME/.cache/dotfiles-install.log"
+
+mkdir -p "$(dirname "$LOG_FILE")"
+exec > >(tee -a "$LOG_FILE") 2>&1
 
 # ============================================================
 # 1. PACKAGE LISTS
@@ -28,6 +35,8 @@ SHARE_DIR="$HOME/.local/share"
 # depend on the init system rather than on the machine.
 # ============================================================
 
+BASE_PKGS=(base-devel git)
+
 # Artix only: runit service definitions.
 PKGS_ARTIX=(bluez-runit cups-runit ufw-runit rsm)
 PKGS_ARTIX_LAPTOP=(dhcpcd-runit iwd-runit)
@@ -36,7 +45,8 @@ PKGS_ARTIX_LAPTOP=(dhcpcd-runit iwd-runit)
 # 2. SERVICES
 # ============================================================
 
-SYSTEMD_NOW_COMMON=(bluetooth.service cups.service)
+# Units that do not exist on this system are skipped with a notice.
+SYSTEMD_NOW_COMMON=(bluetooth.service cups.service avahi-daemon.service)
 SYSTEMD_ENABLE=(ufw.service)
 SYSTEMD_KEEP_PC=(NetworkManager.service)
 
@@ -88,7 +98,6 @@ LINKS_COMMON=(
     "config/waybar/style.css.@MACHINE@:.config/waybar/style.css"
     # ~/.local/share
     "share/applications:.local/share/applications"
-    "share/wallpapers:.local/share/wallpapers"
     "share/sound-notifications/batterylow.opus:.local/share/sound-notifications/batterylow.opus"
 )
 
@@ -106,6 +115,8 @@ LINKS_LAPTOP=()
 info()    { printf '\033[1;34m==> %s\033[0m\n' "$1"; }
 success() { printf '\033[1;32m==> %s\033[0m\n' "$1"; }
 error()   { printf '\033[1;31m==> %s\033[0m\n' "$1" >&2; }
+
+trap 'error "Failed at line $LINENO (see $LOG_FILE)"' ERR
 
 # Replace a symlink or back up a real file, then link src -> dst.
 link_one() {
@@ -129,10 +140,7 @@ link_one() {
     ln -s "$src" "$dst"
 }
 
-# src inside the repository
 link() { link_one "$DOTFILES/$1" "$HOME/$2"; }
-
-# absolute src (cloned repositories)
 link_abs() { link_one "$1" "$2"; }
 
 link_all() {
@@ -169,7 +177,7 @@ clone_data() {
 
 # Read a package list: one package per line, blank and # lines ignored.
 read_pkgs() {
-    grep -vE '^[[:space:]]*(#|$)' "$DOTFILES/packages/$1" | tr -d '\r'
+    grep -vE '^[[:space:]]*(#|$)' "$DOTFILES/packages/$1" | tr -d '\r' || true
 }
 
 # Print only names that exist in the sync databases, so one stale entry
@@ -187,14 +195,22 @@ available() {
     done
 }
 
-# runit directory names do not always match the package name
+# systemd: enable a unit only if it exists on this system.
+unit_exists() { systemctl cat "$1" >/dev/null 2>&1; }
+
+# runit: directory names do not always match the package name
 # (bluez-runit provides "bluetoothd"), so read them from the package.
 runit_service_name() {
     pacman -Qlq "$1" 2>/dev/null \
         | grep -E '^/etc/runit/sv/[^/]+/$' \
         | head -n1 \
-        | sed -E 's#^/etc/runit/sv/([^/]+)/$#\1#'
+        | sed -E 's#^/etc/runit/sv/([^/]+)/$#\1#' || true
 }
+
+# Link into the persistent service directory, so services survive reboots.
+# Falls back to /run/runit/service if the persistent one is missing.
+RUNIT_LIVE=/etc/runit/runsvdir/default
+[ -d "$RUNIT_LIVE" ] || RUNIT_LIVE=/run/runit/service
 
 enable_runit_service() {
     local svc
@@ -205,9 +221,9 @@ enable_runit_service() {
         return 1
     fi
 
-    if [ ! -e "/run/runit/service/$svc" ] && [ ! -L "/run/runit/service/$svc" ]; then
+    if [ ! -e "$RUNIT_LIVE/$svc" ] && [ ! -L "$RUNIT_LIVE/$svc" ]; then
         info "Enabling runit service: $svc"
-        sudo ln -sfn "/etc/runit/sv/$svc" "/run/runit/service/$svc"
+        sudo ln -sfn "/etc/runit/sv/$svc" "$RUNIT_LIVE/$svc"
     fi
 }
 
@@ -243,8 +259,7 @@ if ! sudo -v 2>/dev/null; then
     exit 1
 fi
 
-# Keep the sudo timestamp alive while the long steps run, so a package
-# build cannot stall on a password prompt.
+# Keep the sudo timestamp alive while the long steps run.
 ( while true; do
       sudo -n true 2>/dev/null || exit 0
       sleep 60
@@ -257,7 +272,7 @@ if ! id -nG "$USER" | tr ' ' '\n' | grep -qx wheel; then
     sudo usermod -aG wheel "$USER"
 fi
 
-if [ -d /run/runit/service ]; then
+if [ -d /run/runit/service ] || [ -d /etc/runit ]; then
     INIT="runit"
 elif [ "$(ps -p 1 -o comm=)" = "systemd" ]; then
     INIT="systemd"
@@ -295,7 +310,38 @@ fi
 info "Detected $DISTRO with $INIT"
 
 # ============================================================
-# 6. PACMAN
+# 6. MACHINE TYPE
+#
+# Detected from the CPU vendor (Intel = laptop, AMD = PC), the same
+# way bin/pkglist does it. Done before any system change, so a wrong
+# machine aborts early.
+# ============================================================
+
+CPU_VENDOR="$(lscpu | awk -F: '/Vendor ID:/ {gsub(/^[ \t]+/, "", $2); print $2}')"
+
+case "$CPU_VENDOR" in
+    GenuineIntel) LAPTOP=true;  MACHINE="laptop"; MACHINE_LABEL="Laptop (Intel)" ;;
+    AuthenticAMD) LAPTOP=false; MACHINE="pc";     MACHINE_LABEL="Desktop PC (AMD)" ;;
+    *)
+        error "Unknown CPU vendor: ${CPU_VENDOR:-empty}"
+        exit 1
+        ;;
+esac
+
+if [ "$LAPTOP" = true ] && [ "$DISTRO" != "artix" ]; then
+    error "The laptop installs with Artix only (detected: $DISTRO)."
+    exit 1
+fi
+
+printf '\nDetected machine: %s\n' "$MACHINE_LABEL"
+read -r -p "Install this configuration? [Y/n] " answer || answer="n"
+case "$answer" in
+    ""|y|Y|yes|YES) ;;
+    *) error "Aborted."; exit 1 ;;
+esac
+
+# ============================================================
+# 7. PACMAN
 # ============================================================
 
 info "Configuring pacman"
@@ -312,7 +358,7 @@ if [ "$DISTRO" = "artix" ] && ! grep -q '^\[extra\]' /etc/pacman.conf; then
 
     info "Enabling Arch Linux repositories on Artix"
 
-    sudo pacman -S --needed artix-archlinux-support
+    sudo pacman -Syu --needed artix-archlinux-support
     sudo pacman-key --populate archlinux
 
     sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
@@ -323,46 +369,12 @@ Include = /etc/pacman.d/mirrorlist-arch
 [multilib]
 Include = /etc/pacman.d/mirrorlist-arch
 EOF
-
-    sudo pacman -Syu
 fi
 
-# ============================================================
-# 7. MACHINE TYPE
-# ============================================================
-
-printf '\nSelect installation type:\n  1) Laptop\n  2) Desktop PC\n\n'
-
-while true; do
-    if ! read -r -p "Choice [1-2]: " INSTALL_TYPE; then
-        error "No input received. Aborting."
-        exit 1
-    fi
-    case "$INSTALL_TYPE" in
-        1) LAPTOP=true;  MACHINE="laptop"; break ;;
-        2) LAPTOP=false; MACHINE="pc";     break ;;
-        *) echo "Please enter 1 or 2." ;;
-    esac
-done
-
-# The laptop is Artix only.
-if [ "$LAPTOP" = true ] && [ "$DISTRO" != "artix" ]; then
-    error "The laptop installs with Artix only (detected: $DISTRO)."
-    exit 1
-fi
-
-# Laptop = Intel, desktop = AMD. Safety check.
-CPU_VENDOR="$(lscpu | awk -F: '/Vendor ID:/ {gsub(/^[ \t]+/, "", $2); print $2}')"
-
-if [ "$LAPTOP" = true ] && [ "$CPU_VENDOR" != "GenuineIntel" ]; then
-    error "The laptop installation expects an Intel CPU (found: $CPU_VENDOR)."
-    exit 1
-fi
-
-if [ "$LAPTOP" = false ] && [ "$CPU_VENDOR" != "AuthenticAMD" ]; then
-    error "The desktop PC installation expects an AMD CPU (found: $CPU_VENDOR)."
-    exit 1
-fi
+# One full upgrade before installing, so nothing is installed against
+# stale databases (partial upgrades are unsupported on Arch).
+info "Updating the system"
+sudo pacman -Syu
 
 # ============================================================
 # 8. PACKAGES
@@ -372,13 +384,8 @@ fi
 #   aur-<machine>.txt    pacman -Qqem
 # ============================================================
 
-if [ "$LAPTOP" = true ]; then
-    REPO_LIST="repo-laptop.txt"
-    AUR_LIST="aur-laptop.txt"
-else
-    REPO_LIST="repo-pc.txt"
-    AUR_LIST="aur-pc.txt"
-fi
+REPO_LIST="repo-$MACHINE.txt"
+AUR_LIST="aur-$MACHINE.txt"
 
 for list in "$REPO_LIST" "$AUR_LIST"; do
     if [ ! -f "$DOTFILES/packages/$list" ]; then
@@ -390,14 +397,19 @@ done
 info "Installing packages from the official repositories"
 
 mapfile -t PKGS < <(read_pkgs "$REPO_LIST")
+PKGS+=("${BASE_PKGS[@]}")
 
 if [ "$DISTRO" = "artix" ]; then
     PKGS+=("${PKGS_ARTIX[@]}")
-    [ "$LAPTOP" = true ] && PKGS+=("${PKGS_ARTIX_LAPTOP[@]}")
+    if [ "$LAPTOP" = true ]; then
+        PKGS+=("${PKGS_ARTIX_LAPTOP[@]}")
+    fi
 fi
 
 mapfile -t PKGS < <(available "${PKGS[@]}")
-[ "${#PKGS[@]}" -gt 0 ] && sudo pacman -S --needed "${PKGS[@]}"
+if [ "${#PKGS[@]}" -gt 0 ]; then
+    sudo pacman -S --needed "${PKGS[@]}"
+fi
 
 if ! command -v yay >/dev/null 2>&1; then
     info "Installing yay"
@@ -411,12 +423,19 @@ info "Installing packages from the AUR"
 
 mapfile -t AUR < <(read_pkgs "$AUR_LIST")
 AUR_FAILED=()
-for pkg in "${AUR[@]}"; do
-    yay -S --needed --noconfirm "$pkg" || {
-        error "Failed to install AUR package: $pkg"
-        AUR_FAILED+=("$pkg")
-    }
-done
+
+if [ "${#AUR[@]}" -gt 0 ]; then
+    # One batch is faster; on failure, retry one by one to find the culprit.
+    if ! yay -S --needed --noconfirm "${AUR[@]}"; then
+        error "Batch install failed; retrying one package at a time."
+        for pkg in "${AUR[@]}"; do
+            yay -S --needed --noconfirm "$pkg" || {
+                error "Failed to install AUR package: $pkg"
+                AUR_FAILED+=("$pkg")
+            }
+        done
+    fi
+fi
 
 if [ "${#AUR_FAILED[@]}" -gt 0 ]; then
     error "AUR packages that failed: ${AUR_FAILED[*]}"
@@ -428,11 +447,12 @@ fi
 #
 # elogind-runit (needed by Sway under runit) is expected to be
 # enabled already by the manual Artix base install.
+# Services are only enabled here, never restarted: a restart would
+# drop the network on the laptop (iwd, dhcpcd) and would start
+# bluetoothd, which must stay down until needed.
 # ============================================================
 
-SYSTEMD_NOW=("${SYSTEMD_NOW_COMMON[@]}")
 RUNIT_PKGS=("${RUNIT_PKGS_COMMON[@]}")
-
 if [ "$LAPTOP" = true ]; then
     RUNIT_PKGS+=("${RUNIT_PKGS_LAPTOP[@]}")
 fi
@@ -441,16 +461,28 @@ if [ "$INIT" = "systemd" ]; then
 
     info "Enabling systemd services"
 
-    for unit in "${SYSTEMD_NOW[@]}"; do
-        sudo systemctl enable --now "$unit"
+    for unit in "${SYSTEMD_NOW_COMMON[@]}"; do
+        if unit_exists "$unit"; then
+            sudo systemctl enable --now "$unit"
+        else
+            info "Unit not found, skipped: $unit"
+        fi
     done
     for unit in "${SYSTEMD_ENABLE[@]}"; do
-        sudo systemctl enable "$unit"
+        if unit_exists "$unit"; then
+            sudo systemctl enable "$unit"
+        else
+            info "Unit not found, skipped: $unit"
+        fi
     done
 
     if [ "$LAPTOP" = false ]; then
         for unit in "${SYSTEMD_KEEP_PC[@]}"; do
-            sudo systemctl enable --now "$unit"
+            if unit_exists "$unit"; then
+                sudo systemctl enable --now "$unit"
+            else
+                info "Unit not found, skipped: $unit"
+            fi
         done
     fi
 
@@ -489,14 +521,20 @@ fi
 # 11. UFW
 # ============================================================
 
-info "Configuring UFW"
+if command -v ufw >/dev/null 2>&1; then
 
-sudo ufw allow 1714:1764/udp     # KDE Connect
-sudo ufw allow 1714:1764/tcp
-sudo ufw allow ssh
-sudo ufw logging off
-sudo ufw --force enable
-sudo ufw reload
+    info "Configuring UFW"
+
+    sudo ufw allow 1714:1764/udp     # KDE Connect
+    sudo ufw allow 1714:1764/tcp
+    sudo ufw allow ssh
+    sudo ufw logging off
+    sudo ufw --force enable
+    sudo ufw reload
+
+else
+    error "ufw is not installed; firewall not configured."
+fi
 
 # ============================================================
 # 12. SYSTEMD-JOURNALD
@@ -518,16 +556,27 @@ fi
 
 # ============================================================
 # 13. SUDOERS (passwordless commands used by the dotfiles)
+#
+# The file is validated BEFORE it is installed, so an invalid file
+# can never break sudo.
+# NOTE: passwordless pacman and nvim are effectively passwordless
+# root. nvim is listed only for the "vv" alias (sudo nvim).
 # ============================================================
 
 info "Configuring sudoers"
 
-sudo tee /etc/sudoers.d/passwordless-commands >/dev/null <<EOF
-$USER ALL=(ALL) NOPASSWD: $(command -v pacman), $(command -v reboot), $(command -v poweroff), $(command -v nvim)
-EOF
+sudoers_tmp="$(mktemp)"
+printf '%s ALL=(ALL) NOPASSWD: %s, %s, %s, %s\n' \
+    "$USER" \
+    "$(command -v pacman)" "$(command -v reboot)" \
+    "$(command -v poweroff)" "$(command -v nvim)" > "$sudoers_tmp"
 
-sudo chmod 440 /etc/sudoers.d/passwordless-commands
-sudo visudo -cf /etc/sudoers.d/passwordless-commands
+if sudo visudo -cf "$sudoers_tmp" >/dev/null; then
+    sudo install -m 440 -o root -g root "$sudoers_tmp" /etc/sudoers.d/passwordless-commands
+else
+    error "Generated sudoers file is invalid; not installed."
+fi
+rm -f "$sudoers_tmp"
 
 # ============================================================
 # 14. DOTFILES
@@ -558,6 +607,7 @@ if [ "$LAPTOP" = false ]; then
     touch "$HOME/.local/cache/librefm.journal"
 
     # MPD runs as a user service (needs a normal login session).
+    # Under runit, MPD has to be started from the Sway config instead.
     mkdir -p "$HOME/.config/mpd/playlists"
     if [ "$INIT" = "systemd" ]; then
         for unit in "${SYSTEMD_USER_PC[@]}"; do
@@ -574,8 +624,13 @@ nvim --headless "+Lazy! restore" +qa \
 
 xdg-mime default lf.desktop inode/directory
 
-info "Changing the login shell to Zsh"
-chsh -s "$(command -v zsh)" "$USER"
+# Login shell: skip if already Zsh; sudo avoids a password prompt.
+ZSH_PATH="$(command -v zsh)"
+if [ "$(getent passwd "$USER" | cut -d: -f7)" != "$ZSH_PATH" ]; then
+    info "Changing the login shell to Zsh"
+    grep -qx "$ZSH_PATH" /etc/shells || echo "$ZSH_PATH" | sudo tee -a /etc/shells >/dev/null
+    sudo chsh -s "$ZSH_PATH" "$USER"
+fi
 
 # ============================================================
 # 15. EXTERNAL REPOSITORIES
@@ -608,7 +663,8 @@ fi
 # No TLP/thermald stack: battery life is better without it on
 # this hardware. elogind does not manage backlight permissions
 # here, so the "video" group and a udev rule do it. bluetoothd
-# starts only on demand.
+# starts only on demand: a "down" file stops it from starting at
+# boot, and "sv down" stops it now. Start it with: sudo sv up bluetoothd
 # ============================================================
 
 if [ "$LAPTOP" = true ]; then
@@ -624,7 +680,12 @@ EOF
     sudo udevadm control --reload-rules
     sudo udevadm trigger --subsystem-match=backlight
 
-    sudo touch /etc/runit/runsvdir/default/bluetoothd/down
+    if [ -d "$RUNIT_LIVE/bluetoothd" ]; then
+        sudo touch "$RUNIT_LIVE/bluetoothd/down"
+        sudo sv down bluetoothd 2>/dev/null || true
+    else
+        error "bluetoothd service directory not found; left as is."
+    fi
 fi
 
 # ============================================================
@@ -635,22 +696,7 @@ info "Refreshing font cache"
 fc-cache -f
 
 if [ "$INIT" = "systemd" ]; then
-
     sudo systemctl daemon-reload
-
-    for unit in "${SYSTEMD_NOW[@]}"; do
-        sudo systemctl restart "$unit"
-    done
-
-else
-
-    for pkg in "${RUNIT_PKGS[@]}"; do
-        svc="$(runit_service_name "$pkg")"
-        if [ -n "$svc" ] && [ -e "/run/runit/service/$svc" ]; then
-            sudo sv restart "$svc" 2>/dev/null || true
-        fi
-    done
-
 fi
 
-success "Completed."
+success "Completed. Log out and back in for group changes (wheel, video) to apply."

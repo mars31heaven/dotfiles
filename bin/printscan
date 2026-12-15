@@ -1,0 +1,264 @@
+#!/bin/bash
+# =============================================================================
+# printscan - fzf menu for printing and scanning (Epson L3250)
+# Requires: fzf, cups, sane (scanimage), fd or find
+# Optional: libreoffice (Office files), pandoc is NOT needed
+# =============================================================================
+
+PRINTER="Epson_L3250"
+MAC="64:c6:d2:48:99:d9"
+IPP_PORT=631
+SCAN_DIR="$HOME"
+DEFAULT_DPI=300
+
+need() { command -v "$1" >/dev/null 2>&1 || { echo "Missing: $1"; exit 1; }; }
+need fzf; need lp; need scanimage
+
+pause() { read -rp "Press Enter to continue..." _; }
+pick()  { fzf --height=60% --reverse --border --prompt="$1 > "; }
+
+# ------------------------- Printer address handling --------------------------
+# Returns 0 if the host answers on the IPP port
+port_open() { timeout 2 bash -c "exec 3<>/dev/tcp/$1/$IPP_PORT" 2>/dev/null; }
+
+# IP currently stored in the CUPS queue
+queue_ip() { lpstat -v "$PRINTER" 2>/dev/null | sed -n 's#.*://\([^:/]*\).*#\1#p'; }
+
+# Looks up the printer IP by MAC address in the ARP table of one interface
+mac_lookup() {
+    ip -4 neigh show dev "$1" | grep -i "$MAC" \
+        | grep -viE 'FAILED|INCOMPLETE' | awk '{print $1}' | head -n 1
+}
+
+# Finds the printer IP: tries the ARP cache first, then a ping sweep per interface
+find_printer_ip() {
+    local iface ip_addr prefix i pip=""
+    while read -r iface; do
+        pip=$(mac_lookup "$iface")
+        [ -n "$pip" ] && port_open "$pip" && { echo "$pip"; return 0; }
+        ip_addr=$(ip -4 -o addr show dev "$iface" scope global | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+        [ -z "$ip_addr" ] && continue
+        prefix="${ip_addr%.*}"
+        for i in $(seq 1 254); do ping -c 1 -W 1 "$prefix.$i" >/dev/null 2>&1 & done
+        wait
+        pip=$(mac_lookup "$iface")
+        [ -n "$pip" ] && port_open "$pip" && { echo "$pip"; return 0; }
+    done < <(ip -4 -o route show default | awk '{print $5}' | sort -u)
+    return 1
+}
+
+# Makes sure the CUPS queue points to the printer's real IP (driverless IPP).
+# Returns 0 if the printer is reachable and the queue is correct.
+ensure_printer_ip() {
+    local cur pip uri
+    cur=$(queue_ip)
+    # Fast path: the queue already points to a reachable IPP printer
+    if [ -n "$cur" ] && lpstat -v "$PRINTER" 2>/dev/null | grep -q 'ipp://' && port_open "$cur"; then
+        return 0
+    fi
+    echo "Checking printer address (this can take a few seconds)..."
+    pip=$(find_printer_ip) || { echo "Printer not found on this network. Is it on?"; return 1; }
+    uri="ipp://$pip/ipp/print"
+    if lpstat -v "$PRINTER" >/dev/null 2>&1 && lpstat -v "$PRINTER" | grep -q 'ipp://'; then
+        sudo lpadmin -p "$PRINTER" -v "$uri" -E
+    else
+        # Missing queue or old socket:// queue: rebuild it as driverless IPP
+        sudo lpadmin -p "$PRINTER" -E -v "$uri" -m everywhere
+    fi || { echo "Could not update the queue."; return 1; }
+    sudo cupsenable "$PRINTER" 2>/dev/null
+    echo "Queue now points to $uri"
+    return 0
+}
+
+check_connection() {
+    local ip; ip=$(queue_ip)
+    echo "Queue:  $PRINTER"
+    lpstat -p "$PRINTER" 2>&1
+    lpstat -v "$PRINTER" 2>&1
+    if [ -z "$ip" ]; then echo "No IP found in CUPS URI"; else
+        echo "IP:     $ip"
+        ping -c 1 -W 2 "$ip" >/dev/null 2>&1 && echo "Ping:   OK" || echo "Ping:   FAILED"
+        port_open "$ip" && echo "IPP port $IPP_PORT: OK" || echo "IPP port $IPP_PORT: FAILED"
+    fi
+    echo "Scanners:"
+    scanimage -L 2>&1
+    pause
+}
+
+fix_printer_ip() { ensure_printer_ip && lpstat -p "$PRINTER"; pause; }
+
+# ------------------------------ File picker ----------------------------------
+pick_file() {
+    local finder
+    if command -v fd >/dev/null; then
+        finder="fd --type f --hidden --exclude .git ."
+    else
+        finder="find . -type f -not -path '*/.git/*'"
+    fi
+    eval "$finder" | fzf --height=70% --reverse --border --prompt="$1 > " \
+        --preview 'file {}; head -c 600 {} 2>/dev/null | strings | head -20'
+}
+
+# -------------------------------- Printing -----------------------------------
+print_file() {
+    ensure_printer_ip || { pause; return; }
+
+    local file; file=$(pick_file "File to print") || return
+    [ -z "$file" ] && return
+
+    local mime kind="doc" print_target="$file" tmp=""
+    mime=$(file --mime-type -b "$file")
+    case "$mime" in
+        image/*) kind="image" ;;
+        application/pdf) kind="doc" ;;
+        text/*|application/json|application/xml) kind="text" ;;
+        *)
+            case "${file,,}" in
+                *.md|*.markdown|*.txt|*.log|*.csv) kind="text" ;;
+                *.doc|*.docx|*.odt|*.rtf|*.xls|*.xlsx|*.ods|*.ppt|*.pptx|*.odp)
+                    if command -v libreoffice >/dev/null; then
+                        tmp=$(mktemp -d)
+                        echo "Converting to PDF..."
+                        libreoffice --headless --convert-to pdf --outdir "$tmp" "$file" >/dev/null 2>&1
+                        print_target=$(ls "$tmp"/*.pdf 2>/dev/null | head -n 1)
+                        [ -z "$print_target" ] && { echo "Conversion failed."; pause; return; }
+                    else
+                        echo "LibreOffice not installed; cannot convert $file"; pause; return
+                    fi ;;
+                *) echo "Unsupported file type: $mime"; pause; return ;;
+            esac ;;
+    esac
+
+    local quality color paper copies pages=""
+    quality=$(printf "Low (draft)\nMedium\nHigh\n" | pick "Quality") || return
+    color=$(printf "Color\nBlack and white\n" | pick "Color") || return
+    paper=$(printf "Plain paper\nPhoto glossy\n" | pick "Paper") || return
+    read -rp "Copies : " copies; copies=${copies:-1}
+
+    # Page selection only makes sense for documents and text
+    if [ "$kind" != "image" ]; then
+        while true; do
+            read -rp "Pages [all] (e.g. 1,2,4 or 1-5 or 1-3,7): " pages
+            [ -z "$pages" ] || [ "$pages" = all ] && { pages=""; break; }
+            [[ "$pages" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]] && break
+            echo "Invalid page list."
+        done
+    fi
+
+    local opts=()
+    case "$quality" in
+        "Low (draft)") opts+=(-o print-quality=3) ;;
+        "Medium")      opts+=(-o print-quality=4) ;;
+        "High")        opts+=(-o print-quality=5) ;;
+    esac
+    case "$color" in
+        "Color")           opts+=(-o print-color-mode=color) ;;
+        "Black and white") opts+=(-o print-color-mode=monochrome) ;;
+    esac
+    case "$paper" in
+        "Plain paper")  opts+=(-o media-type=stationery) ;;
+        "Photo glossy") opts+=(-o media-type=photographic-glossy) ;;
+    esac
+    [ "$kind" = "image" ] && opts+=(-o fit-to-page)
+    [ "$kind" = "text" ]  && opts+=(-o document-format=text/plain)
+    [ -n "$pages" ] && opts+=(-P "$pages")
+
+    echo "Printing: $file"
+    echo "Options:  ${opts[*]}"
+    lp -d "$PRINTER" -n "$copies" "${opts[@]}" "$print_target" && echo "Job sent." || echo "Print failed."
+    [ -n "$tmp" ] && rm -rf "$tmp"
+    pause
+}
+
+# --------------------------------- Scanning ----------------------------------
+scan_device() { scanimage -L 2>/dev/null | sed -n "s/^device \`\(.*\)' is.*/\1/p" | head -n 1; }
+scan_name() { echo "$SCAN_DIR/$(date +%F_%Hh%Mm%Ss)_scanned_image.$1"; }
+
+scan_quick() {
+    local dev; dev=$(scan_device)
+    [ -z "$dev" ] && { echo "No scanner found. Is the printer on and on this network?"; pause; return; }
+
+    local dpi mode fmt
+    dpi=$(printf "300 (default)\n150 (fast)\n600 (detailed)\nCustom...\n" | pick "Resolution") || return
+    case "$dpi" in
+        Custom*) read -rp "DPI: " dpi ;;
+        *)       dpi=${dpi%% *} ;;
+    esac
+    mode=$(printf "Color\nGray\nLineart\n" | pick "Mode") || return
+    fmt=$(printf "jpg\npng\ntiff\n" | pick "Format") || return
+
+    local out; out=$(scan_name "$fmt")
+    local sfmt=$fmt; [ "$fmt" = jpg ] && sfmt=jpeg
+    echo "Scanning to $out ..."
+    scanimage -d "$dev" -p --mode "$mode" --resolution "$dpi" --format="$sfmt" -o "$out" \
+        && echo "Saved: $out" || echo "Scan failed."
+    pause
+}
+
+scan_advanced() {
+    local dev; dev=$(scan_device)
+    [ -z "$dev" ] && { echo "No scanner found."; pause; return; }
+
+    local -A chosen=()
+    local help; help=$(scanimage -d "$dev" -A 2>/dev/null)
+
+    while true; do
+        local entry
+        entry=$( { echo ">> START SCAN"; echo ">> Reset choices"; \
+                   echo "$help" | grep -E '^\s+(-[a-zA-Z]|--[a-z])' | sed 's/^ *//'; } \
+                 | fzf --height=80% --reverse --border \
+                       --header="Chosen: ${chosen[*]:-none}" --prompt="Scanner option > ") || return
+        case "$entry" in
+            ">> START SCAN") break ;;
+            ">> Reset choices") chosen=(); continue ;;
+        esac
+
+        local name rest val
+        name=$(echo "$entry" | awk '{print $1}')
+        rest=$(echo "$entry" | cut -d' ' -f2- | sed 's/ \[.*//')
+        if [[ "$rest" == *"|"* ]]; then
+            val=$(echo "$rest" | tr '|' '\n' | pick "$name") || continue
+        else
+            read -rp "$name value (allowed: $rest): " val
+        fi
+        [ -n "$val" ] && chosen["$name"]="$val"
+    done
+
+    local args=() k
+    for k in "${!chosen[@]}"; do args+=("$k" "${chosen[$k]}"); done
+    local fmt; fmt=$(printf "jpeg\npng\ntiff\n" | pick "Format") || return
+    local ext=$fmt; [ "$fmt" = jpeg ] && ext=jpg
+    local out; out=$(scan_name "$ext")
+    echo "Running: scanimage -d $dev ${args[*]} --format=$fmt -o $out"
+    scanimage -d "$dev" "${args[@]}" -p --format="$fmt" -o "$out" \
+        && echo "Saved: $out" || echo "Scan failed."
+    pause
+}
+
+# ---------------------------------- Menu -------------------------------------
+# Verify the printer address once when the tool starts
+ensure_printer_ip || sleep 2
+
+while true; do
+    choice=$(printf "%s\n" \
+        "Check printer connection" \
+        "Print a file" \
+        "Scan (quick)" \
+        "Scan (advanced options)" \
+        "Fix printer IP" \
+        "Show print queue" \
+        "Cancel all print jobs" \
+        "Show driver print options" \
+        "Quit" | pick "Printer & Scanner") || exit 0
+    case "$choice" in
+        "Check printer connection")  check_connection ;;
+        "Print a file")              print_file ;;
+        "Scan (quick)")              scan_quick ;;
+        "Scan (advanced options)")   scan_advanced ;;
+        "Fix printer IP")            fix_printer_ip ;;
+        "Show print queue")          lpstat -o; pause ;;
+        "Cancel all print jobs")     cancel -a "$PRINTER"; pause ;;
+        "Show driver print options") lpoptions -p "$PRINTER" -l | less ;;
+        Quit|"") exit 0 ;;
+    esac
+done

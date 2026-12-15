@@ -1,0 +1,123 @@
+sudo tee /etc/NetworkManager/dispatcher.d/90-epson-l3250 >/dev/null <<'EOF'
+#!/bin/bash
+# =============================================================================
+# 90-epson-l3250 - NetworkManager dispatcher script
+#
+# Purpose:
+#   Keeps the CUPS queue of an Epson L3250 pointed at the printer's CURRENT IP
+#   address. The printer is identified by its MAC address, so it keeps working
+#   even when DHCP hands out a different IP.
+#
+# How it runs:
+#   NetworkManager calls this script as root with:  $1 = interface, $2 = action
+#   It only reacts to "up" and "dhcp4-change" events.
+#
+# Debugging:
+#   journalctl -t epson-l3250-setup -e
+# =============================================================================
+
+INTERFACE="${1:-}"
+ACTION="${2:-}"
+
+# ----------------------------- Configuration ---------------------------------
+PRINTER_NAME="Epson_L3250"          # CUPS queue name
+MAC_TARGET="64:c6:d2:48:99:d9"      # Printer MAC address (case-insensitive)
+PRINTER_PORT=9100                   # Raw/JetDirect port used by socket:// URIs
+SWEEP_RETRIES=3                     # How many times to scan the subnet
+RETRY_DELAY=5                       # Seconds between scan attempts
+LOCK_FILE="/run/epson-l3250-setup.lock"
+LOG_TAG="epson-l3250-setup"
+# -----------------------------------------------------------------------------
+
+log() { logger -t "$LOG_TAG" -- "[$INTERFACE] $*"; }
+
+# Only react when a network interface comes up or renews its DHCP lease
+case "$ACTION" in
+    up|dhcp4-change) ;;
+    *) exit 0 ;;
+esac
+
+# Skip virtual or irrelevant interfaces (loopback, containers, VPNs, bridges)
+case "$INTERFACE" in
+    lo|docker*|br-*|veth*|virbr*|tun*|tap*|wg*|tailscale*|zt*) exit 0 ;;
+esac
+
+# Prevent two simultaneous events from running this script at the same time
+exec 9>"$LOCK_FILE"
+flock -n 9 || exit 0
+
+# Runs in the background so NetworkManager is not blocked during the scan
+main() {
+    # Wait up to 30 seconds for CUPS to accept requests
+    for _ in $(seq 1 30); do
+        lpstat -r >/dev/null 2>&1 && break
+        sleep 1
+    done
+    lpstat -r >/dev/null 2>&1 || { log "CUPS is not running, aborting"; return 0; }
+
+    # Get the IPv4 address of the interface that just connected
+    local ip_addr prefix
+    ip_addr=$(ip -4 -o addr show dev "$INTERFACE" scope global | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+    [ -z "$ip_addr" ] && return 0
+    prefix="${ip_addr%.*}"
+
+    # Retry, because the printer may wake up late after Wi-Fi connects
+    local printer_ip="" attempt i
+    for attempt in $(seq 1 "$SWEEP_RETRIES"); do
+        # Ping every host in the /24 to populate the ARP/neighbour table
+        for i in $(seq 1 254); do
+            ping -c 1 -W 1 "$prefix.$i" >/dev/null 2>&1 &
+        done
+        wait
+
+        # Look up the printer by MAC, ignoring stale or failed entries
+        printer_ip=$(ip -4 neigh show dev "$INTERFACE" \
+            | grep -i "$MAC_TARGET" \
+            | grep -viE 'FAILED|INCOMPLETE' \
+            | awk '{print $1}' | head -n 1)
+
+        # Confirm that the printer port is really reachable
+        if [ -n "$printer_ip" ] && timeout 3 bash -c "exec 3<>/dev/tcp/$printer_ip/$PRINTER_PORT" 2>/dev/null; then
+            break
+        fi
+        printer_ip=""
+        sleep "$RETRY_DELAY"
+    done
+
+    # Printer is not on this network (e.g. you are away from home): exit quietly
+    if [ -z "$printer_ip" ]; then
+        log "Printer not found on this network"
+        return 0
+    fi
+
+    local new_uri="socket://$printer_ip:$PRINTER_PORT"
+
+    if lpstat -v "$PRINTER_NAME" >/dev/null 2>&1; then
+        # Queue exists: update only the URI if it changed (keeps driver and options)
+        local current_uri
+        current_uri=$(lpstat -v "$PRINTER_NAME" | awk '{print $NF}')
+        if [ "$current_uri" = "$new_uri" ]; then
+            log "URI already correct ($new_uri)"
+            return 0
+        fi
+        lpadmin -p "$PRINTER_NAME" -v "$new_uri" -E \
+            && log "URI updated to $new_uri"
+    else
+        # Queue does not exist yet: find a driver and create it
+        local ppd
+        ppd=$(lpinfo -m 2>/dev/null | grep -i "L3250" | awk '{print $1}' | head -n 1)
+        # Fallback: driverless IPP Everywhere model
+        [ -z "$ppd" ] && ppd="everywhere"
+        lpadmin -p "$PRINTER_NAME" -E -v "$new_uri" -m "$ppd" \
+            && log "Queue created with $ppd at $new_uri"
+    fi
+
+    # Make it the default printer (stored in /etc/cups, survives reboots)
+    lpadmin -d "$PRINTER_NAME"
+}
+
+main >/dev/null 2>&1 &
+exit 0
+EOF
+sudo chown root:root /etc/NetworkManager/dispatcher.d/90-epson-l3250
+sudo chmod 755 /etc/NetworkManager/dispatcher.d/90-epson-l3250

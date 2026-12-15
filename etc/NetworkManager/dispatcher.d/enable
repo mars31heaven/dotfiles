@@ -1,0 +1,5 @@
+sudo systemctl enable --now NetworkManager-dispatcher.service cups.service avahi-daemon.service
+ip -br link        # find your Wi-Fi interface name, e.g. wlan0 or wlp3s0
+sudo /etc/NetworkManager/dispatcher.d/90-epson-l3250 wlan0 up
+sleep 20; journalctl -t epson-l3250-setup -e --no-pager | tail
+lpstat -v
