@@ -265,7 +265,7 @@ The local network is set by `LAN_CIDR` at the top of `install` (`192.168.15.0/24
 - **Navidrome upgrade:** run `navidromebackup` first, then upgrade, then rebuild the plugin with `librefmpluginbuild`.
 - **Plugin updates:** `:Lazy update`, then test, then commit `lazy-lock.json`. `:Lazy restore` returns to the committed versions.
 - **Wiki path:** edit the candidate list in `init.lua` and `WIKI_DIR` in `config/shell/<machine>`.
-- **Shell functions:** everything in `functionrc` must load in non-interactive shells too, because `footlfcd` sources `.zshrc`. Only widgets and keybindings may be limited to interactive shells (`[[ -o interactive ]]`). A guard that returns early from the whole file removes `lfcd` for `footlfcd`.
+- **Shell functions:** `aliasrc` and `functionrc` load in interactive shells only, because each starts with a guard that returns early otherwise. `footlfcd` does not source `.zshrc`. It runs `lf` directly and then starts a new shell in lf's final directory, so it doesn't depend on these files. If a script needs one of these functions, put it in a file in `bin/` instead of `functionrc`.
 - **Syntax check:** `bash -n bin/<script>` for bash scripts, `zsh -n` for zsh ones.
 
 ## Security notes
