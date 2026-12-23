@@ -1,6 +1,5 @@
 ascii-rain-git
 batdoc-bin
-cropgui
 duckstation-qt-bin
 epson-inkjet-printer-escpr
 fast-bin
@@ -10,14 +9,13 @@ mdcat
 nomacs
 nvimpager
 otf-romande
-outlook-for-linux-bin
 pass-import
 pcsx2-latest-bin
 pmount
 puddletag
 python-pptx
-rpcs3-bin
 sherlock
+simple-mtpfs
 sixpair
 task-spooler
 timr-bin

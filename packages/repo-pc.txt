@@ -20,7 +20,7 @@ csound
 cups
 cups-pdf
 cups-pk-helper
-discord
+duf
 efibootmgr
 exiv2
 expac
@@ -37,17 +37,20 @@ gamemode
 gdu
 gimp
 git
+go
 grim
 gst-plugin-pipewire
 gvfs
 gvfs-mtp
 highlight
 imagemagick
+img2pdf
 jq
 k3b
 kdeconnect
 kdenlive
 keepassxc
+kid3
 lf
 libpulse
 libreoffice-still
@@ -73,6 +76,7 @@ mpdscribble
 mpv
 mpv-mpris
 nano
+navidrome
 neovim
 networkmanager
 nicotine+
@@ -114,6 +118,7 @@ retroarch-assets-ozone
 ripgrep
 rmpc
 rsync
+sane-airscan
 scrcpy
 slurp
 smartmontools
@@ -130,8 +135,10 @@ swaylock
 syncthing
 system-config-printer
 systemctl-tui
+tailscale
 thunar
 thunderbird
+tinygo
 tmux
 torbrowser-launcher
 translate-shell
@@ -142,8 +149,6 @@ typst
 ufw
 unrar
 unzip
-virtualbox
-virtualbox-guest-iso
 vulkan-radeon
 w3m
 waybar

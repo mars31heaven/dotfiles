@@ -11,6 +11,10 @@
 #                      (regenerate with bin/pkglist)
 #   - new symlink   -> add a line to a LINKS_* list
 #   - new service   -> SYSTEMD_* lists, or the PKGS_ARTIX_* / RUNIT_* lists
+#   - firewall      -> section 11
+#
+# PC extras (systemd only): Navidrome (user service), the custom
+# Libre.fm scrobbler plugin, daily database backup, Tailscale and sshd.
 #
 # etc/ is kept for reference and is NOT installed by this script.
 # Log of each run: ~/.cache/dotfiles-install.log
@@ -24,6 +28,9 @@ BIN_DIR="$HOME/.local/bin"
 SHARE_DIR="$HOME/.local/share"
 LOG_FILE="$HOME/.cache/dotfiles-install.log"
 
+# Local network allowed to reach SSH, Navidrome and KDE Connect on the PC.
+LAN_CIDR="192.168.15.0/24"
+
 mkdir -p "$(dirname "$LOG_FILE")"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
@@ -33,6 +40,9 @@ exec > >(tee -a "$LOG_FILE") 2>&1
 # The repo and AUR packages live in packages/*.txt, one per machine
 # and per kind. Only init-specific packages stay here, because they
 # depend on the init system rather than on the machine.
+#
+# The PC list must also contain: navidrome (repo or AUR), ffmpeg, go,
+# tinygo, binaryen, zip, sqlite, tailscale, openssh.
 # ============================================================
 
 BASE_PKGS=(base-devel git)
@@ -50,8 +60,13 @@ SYSTEMD_NOW_COMMON=(bluetooth.service cups.service avahi-daemon.service)
 SYSTEMD_ENABLE=(ufw.service)
 SYSTEMD_KEEP_PC=(NetworkManager.service)
 
+# PC only, system level: remote access over the tailnet and the LAN
+SYSTEMD_REMOTE_PC=(tailscaled.service sshd.service)
+
 # systemd user services, PC only
 SYSTEMD_USER_PC=(mpd.service)
+# PC only, needs the unit files linked and the plugin built first
+SYSTEMD_USER_NAVIDROME=(navidrome.service navidromebackup.timer)
 
 # runit services are resolved from these packages
 RUNIT_PKGS_COMMON=(bluez-runit cups-runit ufw-runit)
@@ -101,9 +116,14 @@ LINKS_COMMON=(
     "share/sound-notifications/batterylow.opus:.local/share/sound-notifications/batterylow.opus"
 )
 
+# Navidrome: single files only, so navidrome.db and plugins/ stay local.
 LINKS_PC=(
     "config/mpd/mpd.conf:.config/mpd/mpd.conf"
     "config/rmpc:.config/rmpc"
+    "config/navidrome/navidrome.toml:.config/navidrome/navidrome.toml"
+    "config/systemd/user/navidrome.service:.config/systemd/user/navidrome.service"
+    "config/systemd/user/navidromebackup.service:.config/systemd/user/navidromebackup.service"
+    "config/systemd/user/navidromebackup.timer:.config/systemd/user/navidromebackup.timer"
 )
 
 LINKS_LAPTOP=()
@@ -333,6 +353,13 @@ if [ "$LAPTOP" = true ] && [ "$DISTRO" != "artix" ]; then
     exit 1
 fi
 
+# The PC server features (Navidrome user service, Tailscale, sshd) are
+# written for systemd only.
+SERVER=false
+if [ "$LAPTOP" = false ] && [ "$INIT" = "systemd" ]; then
+    SERVER=true
+fi
+
 printf '\nDetected machine: %s\n' "$MACHINE_LABEL"
 read -r -p "Install this configuration? [Y/n] " answer || answer="n"
 case "$answer" in
@@ -486,6 +513,17 @@ if [ "$INIT" = "systemd" ]; then
         done
     fi
 
+    # PC: Tailscale and sshd (remote access over the tailnet and the LAN)
+    if [ "$SERVER" = true ]; then
+        for unit in "${SYSTEMD_REMOTE_PC[@]}"; do
+            if unit_exists "$unit"; then
+                sudo systemctl enable --now "$unit"
+            else
+                info "Unit not found, skipped: $unit"
+            fi
+        done
+    fi
+
 else
 
     info "Enabling runit services"
@@ -493,6 +531,10 @@ else
     for pkg in "${RUNIT_PKGS[@]}"; do
         enable_runit_service "$pkg" || error "Could not enable the service from $pkg"
     done
+
+    if [ "$LAPTOP" = false ]; then
+        info "PC on runit: Navidrome, Tailscale and sshd are not set up by this script."
+    fi
 
 fi
 
@@ -519,15 +561,30 @@ fi
 
 # ============================================================
 # 11. UFW
+#
+# PC: the rules match the current setup. SSH (22) and Navidrome (4533)
+# are open on the tailnet interface and on the local network only.
+# SSH from the local network is rate-limited.
+# Laptop: unchanged from before (open on all interfaces).
 # ============================================================
 
 if command -v ufw >/dev/null 2>&1; then
 
     info "Configuring UFW"
 
-    sudo ufw allow 1714:1764/udp     # KDE Connect
-    sudo ufw allow 1714:1764/tcp
-    sudo ufw allow ssh
+    if [ "$LAPTOP" = false ]; then
+        sudo ufw allow from "$LAN_CIDR" to any port 1714:1764 proto tcp   # KDE Connect
+        sudo ufw allow from "$LAN_CIDR" to any port 1714:1764 proto udp
+        sudo ufw limit from "$LAN_CIDR" to any port 22 proto tcp          # SSH, LAN
+        sudo ufw allow from "$LAN_CIDR" to any port 4533 proto tcp        # Navidrome, LAN
+        sudo ufw allow in on tailscale0 to any port 22 proto tcp          # SSH, tailnet
+        sudo ufw allow in on tailscale0 to any port 4533 proto tcp        # Navidrome, tailnet
+    else
+        sudo ufw allow 1714:1764/udp     # KDE Connect
+        sudo ufw allow 1714:1764/tcp
+        sudo ufw allow ssh
+    fi
+
     sudo ufw logging off
     sudo ufw --force enable
     sudo ufw reload
@@ -606,15 +663,50 @@ if [ "$LAPTOP" = false ]; then
     mkdir -p "$HOME/.local/cache"
     touch "$HOME/.local/cache/librefm.journal"
 
+    mkdir -p "$HOME/Music"
+
     # MPD runs as a user service (needs a normal login session).
     # Under runit, MPD has to be started from the Sway config instead.
     mkdir -p "$HOME/.config/mpd/playlists"
     if [ "$INIT" = "systemd" ]; then
+        systemctl --user daemon-reload || true
         for unit in "${SYSTEMD_USER_PC[@]}"; do
             systemctl --user enable --now "$unit" \
                 || error "Could not enable $unit; later run: systemctl --user enable --now $unit"
         done
     fi
+fi
+
+# ------------------------------------------------------------
+# Navidrome + Libre.fm plugin + database backup (PC, systemd)
+#
+# The plugin settings (API key, secret, session key) are stored in
+# navidrome.db, not in the repository. Restore a database backup, or
+# enter them again in the Navidrome web UI after the install.
+# ------------------------------------------------------------
+
+if [ "$SERVER" = true ]; then
+
+    info "Setting up Navidrome"
+
+    mkdir -p "$HOME/.config/navidrome/plugins"
+    mkdir -p "$HOME/backups/navidrome"
+    chmod 700 "$HOME/backups/navidrome"
+
+    # Builds the plugin from src/librefmplugin and copies it to
+    # ~/.config/navidrome/plugins. Needs go, tinygo, binaryen and zip.
+    if [ -x "$DOTFILES/src/librefmplugin/librefmpluginbuild" ]; then
+        "$DOTFILES/src/librefmplugin/librefmpluginbuild" \
+            || error "Plugin build failed; later run: src/librefmplugin/librefmpluginbuild"
+    else
+        error "Plugin build script missing or not executable: src/librefmplugin/librefmpluginbuild"
+    fi
+
+    systemctl --user daemon-reload || true
+    for unit in "${SYSTEMD_USER_NAVIDROME[@]}"; do
+        systemctl --user enable --now "$unit" \
+            || error "Could not enable $unit; later run: systemctl --user enable --now $unit"
+    done
 fi
 
 # Neovim plugins, at the versions pinned in lazy-lock.json.
@@ -700,3 +792,15 @@ if [ "$INIT" = "systemd" ]; then
 fi
 
 success "Completed. Log out and back in for group changes (wheel, video) to apply."
+
+if [ "$SERVER" = true ]; then
+    info "Manual steps left on the PC:"
+    info "  1. sudo tailscale up            (log in through the browser link)"
+    info "  2. Restore the Navidrome database backup if you have one:"
+    info "       systemctl --user stop navidrome"
+    info "       cp <backup>.db ~/.config/navidrome/navidrome.db"
+    info "       rm -f ~/.config/navidrome/navidrome.db-wal ~/.config/navidrome/navidrome.db-shm"
+    info "       systemctl --user start navidrome"
+    info "  3. Navidrome web UI > Plugins > Libre.fm Scrobbler:"
+    info "       enter api_key, api_secret and session_key, tick your user, enable"
+fi
