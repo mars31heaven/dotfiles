@@ -2,41 +2,51 @@
 #
 # mpf: MPD helper with mpc + fzf.
 #
-# One menu. Enter runs the action and returns to the menu; Esc exits.
-# Albums: pick an artist first, then one of that artist's albums.
-# Playlist picker: pick an existing playlist, or type a new name and
-# press Enter to create it.
+# Usage: mpf [next|queue|now|playlist|folder]
 #
-# Albums are identified by album artist + album name. MPD falls back
-# to the track artist when a file has no album artist.
+#   next      play a track or album after the current track
+#   queue     add a track, album or random picks to the queue
+#   now       replace the queue with an album and play it
+#   playlist  add to or load from a playlist
+#   folder    copy the current track's folder to the clipboard
+#
+# With no action, a top menu opens. Esc goes back; Esc at the top exits.
+#
+# "Random album from folder": pick any folder of the MPD library (for
+# example 00-hdd1-cdrs/CHRISTIE-etc). A random folder that directly
+# contains music files is chosen inside it. Tags are not used.
+#
+# Albums picked by name are identified by album artist + album name.
+# MPD falls back to the track artist when a file has no album artist.
 
 set -euo pipefail
 
-for cmd in mpc fzf shuf wl-copy; do
-    command -v "$cmd" >/dev/null 2>&1 || {
-        echo "mpf: $cmd was not found in PATH." >&2
-        exit 1
-    }
-done
-
 FZF=(--height=70% --layout=reverse --border --cycle)
+MUSIC_DIR="${MPD_MUSIC_DIR:-$HOME/Music}"
+
+require_cmds() {
+    local cmd
+    for cmd in "$@"; do
+        command -v "$cmd" >/dev/null 2>&1 || {
+            printf 'mpf: %s was not found in PATH.\n' "$cmd" >&2
+            exit 1
+        }
+    done
+}
 
 # ── MPD protocol (mpc 0.35 has no playlistadd) ───────────────
 
-# Quote a value for the MPD protocol.
 mpd_quote() {
     local s=${1//\\/\\\\}
     s=${s//\"/\\\"}
     printf '"%s"' "$s"
 }
 
-# Send one raw command to MPD and wait for OK.
 # Uses MPD_HOST and MPD_PORT (default 127.0.0.1:6600). Passwords and
 # Unix sockets in MPD_HOST are not handled.
 mpd_cmd() {
     local host=${MPD_HOST:-127.0.0.1} port=${MPD_PORT:-6600} line
 
-    # The redirect is scoped to this group so stderr stays visible.
     if ! { exec 3<>"/dev/tcp/$host/$port"; } 2>/dev/null; then
         echo "mpf: cannot connect to MPD at $host:$port" >&2
         return 1
@@ -54,31 +64,22 @@ mpd_cmd() {
     exec 3>&-
 }
 
-# playlist_add PLAYLIST FILE
 playlist_add() {
     mpd_cmd "playlistadd $(mpd_quote "$1") $(mpd_quote "$2")"
 }
 
-# Folder of the current track, as an absolute path. Set MPD_MUSIC_DIR
-# if your music directory is not ~/Music.
-MUSIC_DIR="${MPD_MUSIC_DIR:-$HOME/Music}"
-
-# Copy the current track's folder to the clipboard, wrapped in single
-# quotes so it can be pasted after `cd `. Prints nothing on success.
-copy_current_folder() {
-    local file dir path
-    file=$(mpc -f '%file%' current) || true
-    [[ -n "$file" ]] || return 1
-    if [[ "$file" == */* ]]; then dir=${file%/*}; else dir=.; fi
-    path="$MUSIC_DIR/$dir"
-    path=${path//"'"/"'\\''"}
-    printf "'%s'" "$path" | wl-copy
-}
-
 # ── Pickers ──────────────────────────────────────────────────
 
+menu() {   # menu PROMPT item...
+    local prompt=$1
+    shift
+    printf '%s\n' "$@" | fzf "${FZF[@]}" --prompt="$prompt > "
+}
+
+pretty() { printf '%s' "${1//$'\t'/ - }"; }
+
 choose_track() {
-    mpc listall | fzf "${FZF[@]}" --prompt="Track > "
+    mpc listall | fzf "${FZF[@]}" --prompt='Track > '
 }
 
 # Artist first, then that artist's albums. Prints "artist<TAB>album".
@@ -86,7 +87,7 @@ choose_album() {
     local artist album
 
     artist=$(mpc list albumartist | sed '/^[[:space:]]*$/d' | sort -f |
-        fzf "${FZF[@]}" --prompt="Artist > ") || return 1
+        fzf "${FZF[@]}" --prompt='Artist > ') || return 1
 
     album=$(mpc list album albumartist "$artist" | sed '/^[[:space:]]*$/d' | sort -f |
         ARTIST_SEL="$artist" fzf "${FZF[@]}" --prompt="$artist > " \
@@ -99,13 +100,12 @@ choose_album() {
 # Random "artist<TAB>album" pair from the whole library.
 random_album() {
     local pair
-
     pair=$(mpc -f '[%albumartist%|%artist%]\t%album%' listall |
         awk -F'\t' '$1 != "" && $2 != ""' |
-        sort -u | shuf -n 1)
+        sort -u | shuf -n 1) || true
 
     [[ -n "$pair" ]] || {
-        echo "mpf: no albums found." >&2
+        echo 'mpf: no albums found.' >&2
         return 1
     }
     printf '%s\n' "$pair"
@@ -116,7 +116,7 @@ choose_playlist() {
     local out rc=0
     out=$(mpc lsplaylists |
         fzf "${FZF[@]}" --print-query \
-            --prompt="Playlist (type a new name to create) > ") || rc=$?
+            --prompt='Playlist (type a new name to create) > ') || rc=$?
     case $rc in
         0) tail -n1 <<< "$out" ;;
         1) head -n1 <<< "$out" ;;
@@ -124,9 +124,54 @@ choose_playlist() {
     esac
 }
 
+# ── Folders ──────────────────────────────────────────────────
+
+# Every directory MPD knows, at any depth, one path per line.
+all_dirs() {
+    mpc -f '%file%' listall 2>/dev/null |
+        awk -F/ 'NF > 1 { d = ""; for (i = 1; i < NF; i++) { d = d (i > 1 ? "/" : "") $i; print d } }' |
+        sort -u
+}
+
+# Pick a folder of the library. Prints its path.
+choose_folder() {
+    all_dirs |
+        fzf "${FZF[@]}" --prompt='Folder > ' \
+            --preview='mpc -f "%file%" find base {} | head -n 25' \
+            --preview-window=right:55%:wrap
+}
+
+# Folders under $1 that directly contain music files.
+folder_albums() {
+    mpc -f '%file%' find base "$1" |
+        awk 'index($0, "/") { sub(/\/[^\/]*$/, ""); print }' |
+        sort -u
+}
+
+# Random album folder inside folder $1. Prints its path.
+random_folder_album() {
+    local pick
+    pick=$(folder_albums "$1" | shuf -n 1) || true
+
+    [[ -n "$pick" ]] || {
+        echo "mpf: no albums found in: $1" >&2
+        return 1
+    }
+    printf '%s\n' "$pick"
+}
+
+# Files that sit directly in folder $1 (not in its subfolders).
+# D is set on awk (the command that reads it), not on mpc.
+dir_files() {
+    mpc -f '%file%' find base "$1" |
+        D="$1" awk 'BEGIN { d = ENVIRON["D"] }
+                    { f = $0; sub(/\/[^\/]*$/, "", f); if (f == d) print $0 }' |
+        sort
+}
+
 # ── Actions ──────────────────────────────────────────────────
 
-# Takes an "artist<TAB>album" value.
+# album_files "artist<TAB>album"
 album_files() {
     local artist=${1%%$'\t'*} album=${1#*$'\t'}
     mpc -f '%file%' find albumartist "$artist" album "$album"
@@ -141,169 +186,303 @@ play_next() {
     fi
 }
 
-# Each insert lands right after the current track, so insert the
-# album backwards to keep its order. With nothing playing, tracks
-# are appended, so they go in forward order.
-play_next_album() {
-    local tracks i
-    mapfile -t tracks < <(album_files "$1")
-
-    if [[ -z "$(mpc current)" ]]; then
-        for ((i = 0; i < ${#tracks[@]}; i++)); do
-            if [[ -n "${tracks[i]}" ]]; then mpc add "${tracks[i]}"; fi
-        done
-        return 0
-    fi
-
-    for ((i = ${#tracks[@]} - 1; i >= 0; i--)); do
-        if [[ -n "${tracks[i]}" ]]; then mpc insert "${tracks[i]}" >/dev/null; fi
+# Reads file paths on stdin. Each insert lands right after the current
+# track, so insert backwards to keep the order. With nothing playing,
+# tracks are appended, so they go in forward order.
+# Fails if there are no tracks.
+play_next_list() {
+    local tracks=() line i
+    while IFS= read -r line; do
+        if [[ -n "$line" ]]; then tracks+=("$line"); fi
     done
-}
 
-queue_album() {
-    local t
-    while IFS= read -r t; do
-        if [[ -n "$t" ]]; then mpc add "$t"; fi
-    done < <(album_files "$1")
-}
-
-# Replace the queue with an album and start playing.
-play_now_album() {
-    mpc clear >/dev/null
-    queue_album "$1"
-    mpc play >/dev/null
-}
-
-# Add N random tracks to the queue (asks for N, default 5).
-queue_random_tracks() {
-    local count
-    read -r -p "How many tracks?  " count
-    count=${count:-5}
-
-    if [[ ! "$count" =~ ^[0-9]+$ ]]; then
-        echo "Not a number: $count"
+    if ((${#tracks[@]} == 0)); then
+        echo 'mpf: no tracks found.' >&2
         return 1
     fi
 
-    mpc listall | shuf -n "$count" | mpc add
+    if [[ -z "$(mpc current)" ]]; then
+        for ((i = 0; i < ${#tracks[@]}; i++)); do
+            mpc add "${tracks[i]}"
+        done
+    else
+        for ((i = ${#tracks[@]} - 1; i >= 0; i--)); do
+            mpc insert "${tracks[i]}" >/dev/null
+        done
+    fi
+    echo "${#tracks[@]} track(s)"
+}
+
+# Reads file paths on stdin and appends them to the queue.
+# Fails if there are no tracks.
+queue_list() {
+    local tracks=() line t
+    while IFS= read -r line; do
+        if [[ -n "$line" ]]; then tracks+=("$line"); fi
+    done
+
+    if ((${#tracks[@]} == 0)); then
+        echo 'mpf: no tracks found.' >&2
+        return 1
+    fi
+
+    for t in "${tracks[@]}"; do
+        mpc add "$t"
+    done
+    echo "${#tracks[@]} track(s)"
+}
+
+# Reads file paths on stdin: replace the queue and start playing.
+# The queue is only cleared if there is something to play.
+play_now_list() {
+    local tracks=() line t
+    while IFS= read -r line; do
+        if [[ -n "$line" ]]; then tracks+=("$line"); fi
+    done
+
+    if ((${#tracks[@]} == 0)); then
+        echo 'mpf: no tracks found. Queue left unchanged.' >&2
+        return 1
+    fi
+
+    mpc clear >/dev/null
+    for t in "${tracks[@]}"; do
+        mpc add "$t"
+    done
+    mpc play >/dev/null
+    echo "${#tracks[@]} track(s)"
+}
+
+# Add N random tracks (asks for N, default 5). Optional folder $1.
+queue_random_tracks() {
+    local folder=${1:-} count picked
+
+    read -r -p 'How many tracks?  ' count
+    count=${count:-5}
+
+    if [[ ! "$count" =~ ^[0-9]+$ ]]; then
+        echo "Not a number: $count" >&2
+        return 1
+    fi
+
+    if [[ -n "$folder" ]]; then
+        picked=$(mpc -f '%file%' find base "$folder" | shuf -n "$count") || true
+    else
+        picked=$(mpc listall | shuf -n "$count") || true
+    fi
+
+    printf '%s\n' "$picked" | queue_list
 }
 
 playlist_add_album() {
-    local t
+    local t n=0
     while IFS= read -r t; do
-        if [[ -n "$t" ]]; then playlist_add "$1" "$t"; fi
+        if [[ -n "$t" ]]; then
+            playlist_add "$1" "$t"
+            n=$((n + 1))
+        fi
     done < <(album_files "$2")
+
+    if ((n == 0)); then
+        echo 'mpf: no tracks found.' >&2
+        return 1
+    fi
+    echo "$n track(s)"
 }
 
-# ── Menu ─────────────────────────────────────────────────────
+# Copy the current track's folder to the clipboard, wrapped in single
+# quotes so it can be pasted after `cd `. Set MPD_MUSIC_DIR if your
+# music directory is not ~/Music.
+copy_current_folder() {
+    local file dir path
+    require_cmds wl-copy
+    file=$(mpc -f '%file%' current) || true
+    [[ -n "$file" ]] || return 1
+    if [[ "$file" == */* ]]; then dir=${file%/*}; else dir=.; fi
+    path="$MUSIC_DIR/$dir"
+    path=${path//"'"/"'\\''"}
+    printf "'%s'" "$path" | wl-copy
+}
 
-pretty() { printf '%s' "${1//$'\t'/ - }"; }
+# ── Submenus ─────────────────────────────────────────────────
+# Each returns 0 on Esc or on a cancelled picker, so Esc goes back.
+# A "Queued ..." message prints only if tracks were really added.
+
+menu_next() {
+    local track album folder pick n
+    case $(menu 'Play next' 'Track' 'Album' 'Random album' 'Random album from folder') in
+        'Track')
+            track=$(choose_track) || return 0
+            play_next "$track"
+            echo "Next: $track"
+            ;;
+        'Album')
+            album=$(choose_album) || return 0
+            n=$(album_files "$album" | play_next_list) || return 0
+            echo "Next ($n): $(pretty "$album")"
+            ;;
+        'Random album')
+            album=$(random_album) || return 0
+            n=$(album_files "$album" | play_next_list) || return 0
+            echo "Next (random, $n): $(pretty "$album")"
+            ;;
+        'Random album from folder')
+            folder=$(choose_folder) || return 0
+            pick=$(random_folder_album "$folder") || return 0
+            n=$(dir_files "$pick" | play_next_list) || return 0
+            echo "Next (random, $n): $pick"
+            ;;
+    esac
+}
+
+menu_queue() {
+    local track album folder pick n
+    case $(menu 'Queue' 'Track' 'Album' 'Random album' 'Random album from folder' \
+            'Random tracks' 'Random tracks from folder') in
+        'Track')
+            track=$(choose_track) || return 0
+            mpc add "$track"
+            echo "Queued: $track"
+            ;;
+        'Album')
+            album=$(choose_album) || return 0
+            n=$(album_files "$album" | queue_list) || return 0
+            echo "Queued ($n): $(pretty "$album")"
+            ;;
+        'Random album')
+            album=$(random_album) || return 0
+            n=$(album_files "$album" | queue_list) || return 0
+            echo "Queued (random, $n): $(pretty "$album")"
+            ;;
+        'Random album from folder')
+            folder=$(choose_folder) || return 0
+            pick=$(random_folder_album "$folder") || return 0
+            n=$(dir_files "$pick" | queue_list) || return 0
+            echo "Queued (random, $n): $pick"
+            ;;
+        'Random tracks')
+            n=$(queue_random_tracks) || return 0
+            echo "Queued random tracks: $n"
+            ;;
+        'Random tracks from folder')
+            folder=$(choose_folder) || return 0
+            n=$(queue_random_tracks "$folder") || return 0
+            echo "Queued random tracks from $folder: $n"
+            ;;
+    esac
+}
+
+menu_now() {
+    local album folder pick n
+    case $(menu 'Play now' 'Album' 'Random album' 'Random album from folder') in
+        'Album')
+            album=$(choose_album) || return 0
+            n=$(album_files "$album" | play_now_list) || return 0
+            echo "Playing ($n): $(pretty "$album")"
+            ;;
+        'Random album')
+            album=$(random_album) || return 0
+            n=$(album_files "$album" | play_now_list) || return 0
+            echo "Playing (random, $n): $(pretty "$album")"
+            ;;
+        'Random album from folder')
+            folder=$(choose_folder) || return 0
+            pick=$(random_folder_album "$folder") || return 0
+            n=$(dir_files "$pick" | play_now_list) || return 0
+            echo "Playing (random, $n): $pick"
+            ;;
+    esac
+}
+
+menu_playlist() {
+    local track album playlist n
+    case $(menu 'Playlist' 'Add track' 'Add album' 'Add current track' 'Load into queue') in
+        'Add track')
+            track=$(choose_track) || return 0
+            playlist=$(choose_playlist) || return 0
+            [[ -n "$playlist" ]] || return 0
+            playlist_add "$playlist" "$track"
+            echo "Added to $playlist: $track"
+            ;;
+        'Add album')
+            album=$(choose_album) || return 0
+            playlist=$(choose_playlist) || return 0
+            [[ -n "$playlist" ]] || return 0
+            n=$(playlist_add_album "$playlist" "$album") || return 0
+            echo "Added to $playlist ($n): $(pretty "$album")"
+            ;;
+        'Add current track')
+            track=$(mpc -f '%file%' current)
+            if [[ -z "$track" ]]; then
+                echo 'Nothing is playing.'
+                return 0
+            fi
+            playlist=$(choose_playlist) || return 0
+            [[ -n "$playlist" ]] || return 0
+            playlist_add "$playlist" "$track"
+            echo "Added to $playlist: $track"
+            ;;
+        'Load into queue')
+            playlist=$(choose_playlist) || return 0
+            [[ -n "$playlist" ]] || return 0
+            mpc load "$playlist"
+            echo "Loaded: $playlist"
+            ;;
+    esac
+}
+
+# ── Entry point ──────────────────────────────────────────────
+
+usage() {
+    cat <<'EOF'
+Usage: mpf [next|queue|now|playlist|folder]
+
+  next      play a track or album after the current track
+  queue     add a track, album or random picks to the queue
+  now       replace the queue with an album and play it
+  playlist  add to or load from a playlist
+  folder    copy the current track's folder to the clipboard
+EOF
+}
 
 main() {
-    local action track album playlist
+    case "${1:-}" in
+        -h|--help) usage; exit 0 ;;
+    esac
 
-    while true; do
-        action=$(printf '%s\n' \
-            "Play next: track" \
-            "Play next: album" \
-            "Play next: random album" \
-            "Queue: track" \
-            "Queue: album" \
-            "Queue: random album" \
-            "Queue: random tracks" \
-            "Play now: album" \
-            "Play now: random album" \
-            "Current track: copy folder" \
-            "Playlist: add track" \
-            "Playlist: add album" \
-            "Playlist: add current track" \
-            "Playlist: load into queue" |
-            fzf "${FZF[@]}" --prompt="mpf > ") || exit 0
+    require_cmds mpc fzf shuf
 
-        case "$action" in
-            "Play next: track")
-                track=$(choose_track) || continue
-                play_next "$track"
-                echo "Next: $track"
-                ;;
-            "Play next: album")
-                album=$(choose_album) || continue
-                play_next_album "$album"
-                echo "Next: $(pretty "$album")"
-                ;;
-            "Play next: random album")
-                album=$(random_album) || continue
-                play_next_album "$album"
-                echo "Next (random): $(pretty "$album")"
-                ;;
-            "Queue: track")
-                track=$(choose_track) || continue
-                mpc add "$track"
-                echo "Queued: $track"
-                ;;
-            "Queue: album")
-                album=$(choose_album) || continue
-                queue_album "$album"
-                echo "Queued: $(pretty "$album")"
-                ;;
-            "Queue: random album")
-                album=$(random_album) || continue
-                queue_album "$album"
-                echo "Queued (random): $(pretty "$album")"
-                ;;
-            "Queue: random tracks")
-                queue_random_tracks || continue
-                echo "Queued random tracks."
-                ;;
-            "Play now: album")
-                album=$(choose_album) || continue
-                play_now_album "$album"
-                echo "Playing: $(pretty "$album")"
-                ;;
-            "Play now: random album")
-                album=$(random_album) || continue
-                play_now_album "$album"
-                echo "Playing (random): $(pretty "$album")"
-                ;;
-            "Current track: copy folder")
-                if copy_current_folder; then
-                    exit 0
-                fi
-                echo "Nothing is playing."
-                ;;
-            "Playlist: add track")
-                track=$(choose_track) || continue
-                playlist=$(choose_playlist) || continue
-                [[ -n "$playlist" ]] || continue
-                playlist_add "$playlist" "$track"
-                echo "Added to $playlist: $track"
-                ;;
-            "Playlist: add album")
-                album=$(choose_album) || continue
-                playlist=$(choose_playlist) || continue
-                [[ -n "$playlist" ]] || continue
-                playlist_add_album "$playlist" "$album"
-                echo "Added to $playlist: $(pretty "$album")"
-                ;;
-            "Playlist: add current track")
-                track=$(mpc -f '%file%' current)
-                if [[ -z "$track" ]]; then
-                    echo "Nothing is playing."
-                    continue
-                fi
-                playlist=$(choose_playlist) || continue
-                [[ -n "$playlist" ]] || continue
-                playlist_add "$playlist" "$track"
-                echo "Added to $playlist: $track"
-                ;;
-            "Playlist: load into queue")
-                playlist=$(choose_playlist) || continue
-                [[ -n "$playlist" ]] || continue
-                mpc load "$playlist"
-                echo "Loaded: $playlist"
-                ;;
-        esac
-    done
+    case "${1:-}" in
+        next)     menu_next ;;
+        queue)    menu_queue ;;
+        now)      menu_now ;;
+        playlist) menu_playlist ;;
+        folder)
+            if copy_current_folder; then exit 0; fi
+            echo 'Nothing is playing.' >&2
+            exit 1
+            ;;
+        '')
+            while true; do
+                case $(menu 'mpf' 'Play next' 'Queue' 'Play now' 'Playlist' 'Copy folder') in
+                    'Play next')   menu_next ;;
+                    'Queue')       menu_queue ;;
+                    'Play now')    menu_now ;;
+                    'Playlist')    menu_playlist ;;
+                    'Copy folder')
+                        if copy_current_folder; then exit 0; fi
+                        echo 'Nothing is playing.'
+                        ;;
+                    *)             exit 0 ;;
+                esac
+            done
+            ;;
+        *)
+            echo "mpf: unknown action: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
 }
 
-main
+main "$@"

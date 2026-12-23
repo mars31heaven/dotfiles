@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+#
+# movedir: move a folder's contents to another folder, across drives.
+#
+#   1. Preview (dry run): what is new, what will be replaced.
+#   2. Copy with rsync. Conflicts: the source replaces the destination.
+#   3. Verify with a checksum comparison.
+#   4. Only after a clean verification, ask whether to empty the source.
+#
+# Usage: movedir [-n|--dry-run] [-k|--keep] [SOURCE DEST]
+#   -n, --dry-run   show the preview and exit; nothing is changed
+#   -k, --keep      never offer to delete the source
+# Anything not given on the command line is prompted for.
+
+set -euo pipefail
+
+command -v rsync >/dev/null 2>&1 || { echo 'movedir: rsync was not found.' >&2; exit 1; }
+
+# -r recurse, -l keep symlinks, -t keep times. Permissions and owners are
+# skipped because NTFS/exFAT destinations usually reject them.
+RSYNC_OPTS=(-rlt --no-perms --no-owner --no-group --modify-window=2)
+
+# ── Arguments ────────────────────────────────────────────────
+dry_run=0
+keep=0
+src=''
+dst=''
+
+while (($#)); do
+    case $1 in
+        -n|--dry-run) dry_run=1 ;;
+        -k|--keep)    keep=1 ;;
+        -h|--help)    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -*)           echo "movedir: unknown option: $1" >&2; exit 2 ;;
+        *)
+            if [[ -z "$src" ]]; then
+                src=$1
+            elif [[ -z "$dst" ]]; then
+                dst=$1
+            else
+                echo "movedir: unexpected argument: $1" >&2
+                exit 2
+            fi
+            ;;
+    esac
+    shift
+done
+
+if [[ -z "$src" ]]; then read -e -r -p 'Source directory:      ' src; fi
+if [[ -z "$dst" ]]; then read -e -r -p 'Destination directory: ' dst; fi
+
+src=${src%/}
+dst=${dst%/}
+
+[[ -n "$src" ]] || { echo 'movedir: no source given.' >&2; exit 1; }
+[[ -n "$dst" ]] || { echo 'movedir: no destination given.' >&2; exit 1; }
+[[ -d "$src" ]] || { echo "movedir: source is not a directory: $src" >&2; exit 1; }
+
+src_real=$(realpath -- "$src")
+dst_real=$(realpath -m -- "$dst")
+
+echo
+echo "  Resolved source:      $src_real"
+echo "  Resolved destination: $dst_real"
+
+if [[ "$src_real" == "$dst_real" ]]; then
+    echo "movedir: source and destination are the same: $src_real" >&2
+    exit 1
+fi
+case "$dst_real/" in
+    "$src_real"/*)
+        echo "movedir: destination is inside the source: $dst_real" >&2
+        exit 1
+        ;;
+esac
+case "$src_real/" in
+    "$dst_real"/*)
+        echo "movedir: source is inside the destination: $src_real" >&2
+        exit 1
+        ;;
+esac
+
+# ── Safety: removable-drive paths must be on a mounted drive ─
+existing=$dst_real
+while [[ ! -d "$existing" ]]; do existing=$(dirname -- "$existing"); done
+mount_point=$(findmnt -n -o TARGET -T "$existing" 2>/dev/null || echo '?')
+
+case "$dst_real" in
+    /media/*|/mnt/*|/run/media/*)
+        if [[ "$mount_point" == / ]]; then
+            echo "movedir: $dst_real is under a drive path but no drive is mounted there." >&2
+            echo 'It would be written to your main disk. Mount the drive first.' >&2
+            exit 1
+        fi
+        ;;
+esac
+
+# ── 1. Preview (dry run) ─────────────────────────────────────
+echo "  Mounted on:           $mount_point"
+echo "  Source size:          $(du -sh -- "$src_real" 2>/dev/null | cut -f1)"
+echo "  Free space:           $(df -h --output=avail -- "$existing" | tail -n1 | tr -d ' ')"
+echo '  Conflicts: source replaces destination.'
+echo
+echo '== Preview (nothing is changed yet) =='
+
+changes=$(rsync "${RSYNC_OPTS[@]}" -n --itemize-changes -- "$src_real"/ "$dst_real"/)
+
+new_count=$(grep -c '^>f+++++++++' <<< "$changes" || true)
+repl_count=$(grep '^>f' <<< "$changes" | grep -vc '^>f+++++++++' || true)
+
+echo "  New files:      $new_count"
+echo "  Files replaced: $repl_count"
+
+if ((repl_count > 0)); then
+    echo
+    echo '  Files that will be overwritten (first 20):'
+    grep '^>f' <<< "$changes" | grep -v '^>f+++++++++' | head -n 20 |
+        sed 's/^[^ ]* /    /'
+fi
+
+if ((dry_run)); then
+    echo
+    echo 'Dry run only: nothing was copied or changed.'
+    exit 0
+fi
+
+# ── 2. Copy ──────────────────────────────────────────────────
+if ((new_count + repl_count == 0)); then
+    echo
+    echo 'Nothing to copy. Going straight to verification.'
+else
+    echo
+    read -r -p 'Start copy? [y/N] ' ans
+    [[ "$ans" == [yY]* ]] || { echo 'Cancelled. Nothing was changed.'; exit 0; }
+
+    mkdir -p -- "$dst_real"
+    echo; echo '== Copying =='
+    rsync "${RSYNC_OPTS[@]}" --info=progress2 --human-readable -- "$src_real"/ "$dst_real"/
+fi
+
+# ── 3. Verify (checksum dry run: any output means a difference) ──
+echo; echo '== Verifying (checksums, this can take a while) =='
+diff_out=$(rsync "${RSYNC_OPTS[@]}" -cn --itemize-changes -- "$src_real"/ "$dst_real"/ |
+    grep -v '^\.d' || true)
+
+if [[ -n "$diff_out" ]]; then
+    echo 'Verification found differences. The source was NOT touched:' >&2
+    echo "$diff_out" | head -n 20 >&2
+    exit 1
+fi
+echo 'Verified: every source file exists in the destination and matches.'
+
+# ── 4. Clear the source (only after a clean verification) ────
+if ((keep)); then
+    echo 'Keep mode (-k): the source was left untouched.'
+    exit 0
+fi
+
+echo
+read -r -p "Delete the files from the source ($src_real)? Type 'yes': " ans
+if [[ "$ans" == yes ]]; then
+    find "$src_real" -mindepth 1 -type f,l -delete
+    find "$src_real" -mindepth 1 -depth -type d -empty -delete
+    echo 'Source emptied. The source folder itself was kept.'
+else
+    echo 'Source left untouched. Delete it yourself when ready.'
+fi

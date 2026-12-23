@@ -1,7 +1,21 @@
 #!/usr/bin/env zsh
+# Open lf, then start a shell in lf's final directory.
 
-source /home/mrcl/.config/zsh/.zshrc
+tmp=$(mktemp "${TMPDIR:-/tmp}/lfcd.XXXXXX") || exit 1
 
-lfcd "$1"
+# Clean up if interrupted while lf is running.
+trap 'command rm -f -- "$tmp"' EXIT
+trap 'exit 130' INT TERM HUP
+
+lf -last-dir-path="$tmp" "$@"
+
+dir=
+[[ -s $tmp ]] && dir=$(<"$tmp")
+
+# Clean up explicitly BEFORE exec (exec bypasses the EXIT trap).
+command rm -f -- "$tmp"
+trap - EXIT
+
+[[ -n $dir && -d $dir && $dir != $PWD ]] && cd -- "$dir"
 
 exec zsh

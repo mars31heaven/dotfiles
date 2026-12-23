@@ -1,0 +1,672 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# J-CARD GENERATOR (3 panels + fold-out inside panel, DIY / B&W friendly)
+#   Quick help : ./gerar_jcard.sh --help
+#   Full guide : ./gerar_jcard.sh --guide
+#   Settings   : ./gerar_jcard.sh --settings
+# Requires: ImageMagick (6 or 7), fontconfig, awk, sed. Optional: fzf, nvim.
+# ==============================================================================
+set -euo pipefail
+
+# ------------------------------------------------------------------------------
+# DEFAULTS (override in ./jcard.conf, with CLI flags, or with -s KEY=VALUE)
+# ------------------------------------------------------------------------------
+ART=""; LOGO=""; LOGO2=""
+OUT="jcard_cassete.pdf"
+TEXTFILE="jcard.txt"
+CONF="jcard.conf"
+
+# Fonts: file path | fontconfig name ("Courier Prime:bold") | @typewriter | @cursive
+FONT="@typewriter"        # body: tracks, credits, url
+FONT_HEAD=""              # artist/title (empty = FONT)
+FONT_SPINE=""             # spine (empty = FONT_HEAD, then FONT)
+
+# Sizes in printed points (pt)
+SIZE_HEAD=8
+SIZE_TRACKS=7
+SIZE_CREDITS=6
+SIZE_URL=5
+SIZE_SPINE=10
+SIZE_CAT=7
+MIN_SIZE=4.5              # auto-shrink floor
+LEADING=3                 # extra line spacing (px at DPI)
+TRACK_ALIGN=center        # center | west
+HEAD_ON_INSIDE=0          # 1 = print artist/title at the top of the inside panel
+
+# Geometry (mm)
+DPI=300
+H_MM=102
+FLAP_MM=25
+SPINE_MM=13
+FRONT_MM=65
+INSIDE_MM=64              # fold-out panel (1 mm narrower than the front so it closes)
+INSIDE_MODE=fold          # fold (attached, one piece) | duplex (back of page) | none
+PAPER=a4                  # a4 | letter
+MARGIN_MM=4
+FRAME=0                   # 1 = thin frame on the inside panel
+FRAME_MARGIN_MM=5
+FRAME_PAD_MM=4
+GAP_MM=3
+
+# Black & white (applies to the artwork only)
+BW_MODE=gray              # gray | halftone | threshold | color
+ART_BRIGHTNESS=15
+ART_CONTRAST=20
+THRESHOLD=50
+HALFTONE=h6x6a
+ART_GRAVITY=center
+
+SPINE_STYLE=black         # black (white text) | white (black text + edge lines)
+SPINE_ROTATE=90           # 90 | -90
+FLAP_STYLE=art            # art | white
+FLAP_FADE=0               # 0-100: lightens the flap art
+
+# Logos (placed on the flap, left untouched by default)
+LOGO_W_MM=17
+LOGO2_W_MM=12
+LOGO_BOTTOM_MM=13
+LOGO_GAP_MM=3
+LOGO_TREAT=keep           # keep (untouched, only resized) | auto | white | black
+LOGO_BG=light             # only for auto/white/black: light | dark
+
+CROP_MARKS=1              # 1 = fold/cut ticks outside the card
+NO_EDIT=0
+DEBUG=0                   # 1 = copy intermediate images to ./debug
+
+# ------------------------------------------------------------------------------
+# HELPERS
+# ------------------------------------------------------------------------------
+die()  { echo "ERROR: $*" >&2; exit 1; }
+warn() { echo "WARNING: $*" >&2; }
+need() { command -v "$1" >/dev/null 2>&1 || die "'$1' not found in PATH."; }
+
+if command -v magick >/dev/null 2>&1; then IM=magick
+elif command -v convert >/dev/null 2>&1; then IM=convert
+else die "ImageMagick not found."; fi
+
+px()   { awk -v m="$1" -v d="$DPI" 'BEGIN{printf "%d", m*d/25.4+0.5}'; }
+ptpx() { awk -v p="$1" -v d="$DPI" 'BEGIN{printf "%.2f", p*d/72}'; }
+le()   { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a<=b)}'; }
+dec()  { awk -v s="$1" 'BEGIN{printf "%g", s-0.25}'; }
+esc()  { printf '%s' "${1//%/%%}"; }
+
+have_family() { fc-list : family | tr ',' '\n' | grep -Fxqi -- "$1"; }
+
+find_style() {   # typewriter | cursive -> first installed family
+  local list fam fallback
+  case "$1" in
+    typewriter)
+      list=("Special Elite" "Courier Prime" "Cutive Mono" "American Typewriter"
+            "Courier New" "Courier 10 Pitch" "Nimbus Mono PS" "FreeMono"
+            "Liberation Mono" "Anonymous Pro" "DejaVu Sans Mono")
+      fallback="monospace";;
+    cursive)
+      list=("Dancing Script" "Caveat" "Satisfy" "Courgette" "Pacifico"
+            "Homemade Apple" "Kaushan Script" "Sacramento" "Great Vibes"
+            "Allura" "Z003" "URW Chancery L" "Apple Chancery" "Purisa")
+      fallback="cursive";;
+    *) die "Unknown font style: $1 (typewriter | cursive)";;
+  esac
+  for fam in "${list[@]}"; do
+    if have_family "$fam"; then printf '%s' "$fam"; return; fi
+  done
+  printf '%s' "$fallback"
+}
+
+resolve_font() {
+  local f="$1" r
+  [[ "$f" == @* ]] && f=$(find_style "${f#@}")
+  if [[ -f "$f" ]]; then printf '%s' "$f"; return; fi
+  r=$(fc-match -f '%{file}' "$f" 2>/dev/null || true)
+  [[ -n "$r" && -f "$r" ]] || die "Font not found: '$f' (try --list-fonts)"
+  printf '%s' "$r"
+}
+
+pick_font() {
+  need fc-list
+  local fam a
+  if command -v fzf >/dev/null 2>&1; then
+    fam=$(fc-list : family | sed 's/,.*//' | sort -u | fzf --prompt="Font family > ") || exit 0
+  else
+    fc-list : family | sed 's/,.*//' | sort -u
+    read -rp "Type the family name: " fam
+  fi
+  echo "Selected: $fam  ->  $(fc-match -f '%{file}' "$fam")"
+  read -rp "Save FONT=\"$fam\" to $CONF? [y/N] " a
+  [[ "$a" =~ ^[Yy]$ ]] && echo "FONT=\"$fam\"" >> "$CONF" && echo "Saved."
+  exit 0
+}
+
+suggest_fonts() {
+  echo "Typewriter font in use: $(find_style typewriter)"
+  echo "Cursive font in use   : $(find_style cursive)"
+  echo "(Install e.g. 'Special Elite', 'Courier Prime', 'Dancing Script' or 'Caveat' for better matches.)"
+  exit 0
+}
+
+usage() {
+cat <<EOF
+J-CARD GENERATOR - quick help
+
+Usage: $0 -a ART [-l LOGO] [-L LOGO2] [options]
+
+Files
+  -a, --art FILE          Cover artwork (cropped to fill, never stretched)
+  -l, --logo FILE         Main logo on the flap (optional, left untouched)
+  -L, --logo2 FILE        Secondary logo on the flap (optional)
+  -o, --out FILE          Output PDF (default: $OUT)
+  -t, --text FILE         Text file (default: $TEXTFILE, created if missing)
+
+Fonts
+  -f, --font NAME|FILE    Body font. Also accepts @typewriter or @cursive
+      --head-font NAME    Font for artist/title
+      --spine-font NAME   Font for the spine
+      --style STYLE       typewriter | cursive (sets all three fonts)
+
+Layout and printing
+  -m, --mode MODE         gray | halftone | threshold | color
+  -i, --inside MODE       fold | duplex | none
+  -p, --paper a4|letter
+  -n, --no-edit           Do not open the editor, reuse the text file
+  -s, --set KEY=VALUE     Override any setting (repeatable)
+
+Information
+      --guide             Full manual (workflow, text format, printing tips)
+      --settings          List every setting and its current value
+      --list-fonts        List installed font families
+      --suggest-fonts     Show which typewriter/cursive fonts were found
+      --pick-font         Interactive font picker
+      --debug             Save intermediate images to ./debug
+  -h, --help              This summary
+EOF
+}
+
+guide() {
+cat <<'EOF'
+==============================================================================
+ J-CARD GENERATOR - FULL GUIDE
+==============================================================================
+
+1. WHAT IT DOES
+   Builds a printable PDF with a cassette J-card in one piece:
+
+     [ FLAP 25mm ][ SPINE 13mm ][ FRONT 65mm ][ INSIDE 64mm ]
+
+   - The artwork is cropped to fill flap + spine + front (never stretched).
+   - The INSIDE panel is attached to the right of the front. Cut the whole
+     strip, then fold the inside panel behind the front cover.
+   - Text is typed in your editor (nvim by default) and kept in jcard.txt.
+
+2. TYPICAL WORKFLOW
+   First run (opens the editor with a template):
+       ./gerar_jcard.sh -a capa.jpg -l logo.jpg --style typewriter
+   Later runs (reuse the saved text, no editor):
+       ./gerar_jcard.sh -a capa.jpg -l logo.jpg -n
+   Change one thing and re-run:
+       ./gerar_jcard.sh -a capa.jpg -n -s SIZE_TRACKS=6.5
+
+3. THE TEXT FILE (jcard.txt)
+   Sections are marked with a header in square brackets. Keep the headers.
+   Lines starting with # are ignored. EVERY SECTION IS OPTIONAL: empty = not
+   printed.
+
+     [ARTIST]    one line   -> spine (inside only if HEAD_ON_INSIDE=1)
+     [TITLE]     one line   -> spine (inside only if HEAD_ON_INSIDE=1)
+     [CATALOG]   one line   -> spine, right end
+     [TRACKS]    many lines -> inside panel; blank lines are kept
+     [CREDITS]   many lines -> inside panel; blank lines are kept
+     [URL]       one line   -> inside panel, bottom
+
+   Tip: do not start a line with @ (ImageMagick reads it as a file name).
+   If you see "old format" error, delete jcard.txt and run again.
+
+4. FONTS
+   --font accepts:
+     @typewriter        first installed typewriter-style font
+     @cursive           first installed cursive-style font
+     "Courier Prime:bold"   any fontconfig name (family:style)
+     /path/to/font.ttf  a font file
+   Separate fonts: --font (body), --head-font, --spine-font.
+   Useful commands: --list-fonts, --suggest-fonts, --pick-font.
+   Cursive fonts look smaller than typewriter ones at the same size, so
+   raise SIZE_HEAD / SIZE_SPINE when using them.
+
+5. TEXT SIZE
+   Sizes are in printed points (pt) and independent of DPI.
+   Each text block shrinks automatically (0.25 pt steps) until it fits.
+   MIN_SIZE is the lowest it will go; below about 5 pt, text gets hard
+   to read on a B/W printer. A warning appears when a block still does
+   not fit.
+     SIZE_TRACKS, SIZE_CREDITS, SIZE_URL, SIZE_HEAD, SIZE_SPINE, SIZE_CAT
+     LEADING   extra line spacing in pixels
+
+6. ARTWORK AND BLACK & WHITE
+   BW_MODE:
+     gray       grayscale, brightened a little (default)
+     halftone   dot pattern, good for laser printers (see HALFTONE)
+     threshold  pure black and white (see THRESHOLD, 0-100)
+     color      no conversion
+   ART_BRIGHTNESS / ART_CONTRAST tune the grayscale. Dark art uses a lot of
+   toner and may look muddy: raise ART_BRIGHTNESS.
+   ART_GRAVITY (center, north, south, east, west...) chooses what part of the
+   image is kept when it is cropped.
+   The script uses the artwork exactly as it is. If your image has inverted
+   colours, fix it in the source file first.
+
+7. LOGOS
+   -l is the main logo, -L is an optional second one, stacked above it.
+   By default (LOGO_TREAT=keep) logos are left untouched: original pixels,
+   background and tones, only resized.
+     LOGO_W_MM, LOGO2_W_MM   width of each logo
+     LOGO_BOTTOM_MM          distance from the bottom edge of the flap
+     LOGO_GAP_MM             space between the two logos
+   Optional silhouette modes: LOGO_TREAT=white | black | auto (auto picks by
+   how dark the art is). LOGO_BG=dark if the logo is light on a dark ground.
+   FLAP_STYLE=white gives a plain white flap; FLAP_FADE=0-100 lightens the
+   flap art.
+
+8. SPINE
+   SPINE_STYLE=black  white text on black (default)
+   SPINE_STYLE=white  black text on white with edge lines (saves toner)
+   SPINE_ROTATE=90 or -90 sets the reading direction.
+   Artist and title are shortened by shrinking the font; if still too
+   long, shorten the text.
+
+9. INSIDE PANEL
+   INSIDE_MODE=fold    attached to the strip (one piece, one side)
+   INSIDE_MODE=duplex  printed on the back of the page (flip on LONG edge)
+   INSIDE_MODE=none    no inside panel
+   FRAME=1 draws a thin frame; HEAD_ON_INSIDE=1 prints artist/title.
+   TRACK_ALIGN=center | west.
+
+10. PAPER AND PRINTING
+   PAPER=a4 or letter. Print at 100% / "Actual size" (no "fit to page").
+   Small ticks outside the card mark the cuts and folds (CROP_MARKS=0 hides
+   them). Do a test print first: printers vary by 1-2 mm. If the inside
+   panel does not close, reduce INSIDE_MM.
+
+11. SAVING YOUR SETTINGS
+   Create jcard.conf next to the script, in plain shell format:
+       FONT="Courier Prime:bold"
+       BW_MODE="halftone"
+       SIZE_TRACKS=6.5
+   Priority: defaults < jcard.conf < command line (-s, flags).
+   See every setting with: ./gerar_jcard.sh --settings
+
+12. TROUBLESHOOTING
+   - "Font not found": run --list-fonts or --suggest-fonts.
+   - Text too small: raise the SIZE_* value and/or lower MIN_SIZE warnings by
+     shortening the text.
+   - PDF will not write: check the PDF policy in
+     /etc/ImageMagick-*/policy.xml.
+   - Something looks wrong: run with --debug, then open the images in ./debug
+     (art.png, flap.png, spine.png, inside.png, page1.png, flat_1.png) to see
+     which step first looks wrong.
+==============================================================================
+EOF
+}
+
+show_settings() {
+  local k
+  echo "Current settings (change with -s KEY=VALUE or in $CONF):"
+  for k in FONT FONT_HEAD FONT_SPINE \
+           SIZE_HEAD SIZE_TRACKS SIZE_CREDITS SIZE_URL SIZE_SPINE SIZE_CAT \
+           MIN_SIZE LEADING TRACK_ALIGN HEAD_ON_INSIDE \
+           DPI H_MM FLAP_MM SPINE_MM FRONT_MM INSIDE_MM INSIDE_MODE PAPER \
+           MARGIN_MM FRAME FRAME_MARGIN_MM FRAME_PAD_MM GAP_MM \
+           BW_MODE ART_BRIGHTNESS ART_CONTRAST THRESHOLD HALFTONE ART_GRAVITY \
+           SPINE_STYLE SPINE_ROTATE FLAP_STYLE FLAP_FADE \
+           LOGO_W_MM LOGO2_W_MM LOGO_BOTTOM_MM LOGO_GAP_MM LOGO_TREAT LOGO_BG \
+           CROP_MARKS DEBUG; do
+    printf '  %-16s = %s\n' "$k" "${!k}"
+  done
+  exit 0
+}
+
+# ------------------------------------------------------------------------------
+# CONFIG + CLI
+# ------------------------------------------------------------------------------
+# shellcheck disable=SC1090
+[[ -f "$CONF" ]] && source "$CONF"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -a|--art)        ART="$2"; shift 2;;
+    -l|--logo)       LOGO="$2"; shift 2;;
+    -L|--logo2)      LOGO2="$2"; shift 2;;
+    -f|--font)       FONT="$2"; shift 2;;
+    --head-font)     FONT_HEAD="$2"; shift 2;;
+    --spine-font)    FONT_SPINE="$2"; shift 2;;
+    --style)         FONT="@$2"; FONT_HEAD="@$2"; FONT_SPINE="@$2"; shift 2;;
+    -o|--out)        OUT="$2"; shift 2;;
+    -t|--text)       TEXTFILE="$2"; shift 2;;
+    -m|--mode)       BW_MODE="$2"; shift 2;;
+    -i|--inside)     INSIDE_MODE="$2"; shift 2;;
+    -p|--paper)      PAPER="$2"; shift 2;;
+    -n|--no-edit)    NO_EDIT=1; shift;;
+    --debug)         DEBUG=1; shift;;
+    -s|--set)        [[ "$2" =~ ^[A-Z0-9_]+=.*$ ]] || die "Use -s KEY=VALUE"
+                     printf -v "${2%%=*}" '%s' "${2#*=}"; shift 2;;
+    --list-fonts)    fc-list : family | sed 's/,.*//' | sort -u; exit 0;;
+    --suggest-fonts) suggest_fonts;;
+    --pick-font)     pick_font;;
+    --guide)         guide; exit 0;;
+    --settings)      show_settings;;
+    -h|--help)       usage; exit 0;;
+    *)               die "Unknown option: $1 (see --help)";;
+  esac
+done
+
+need fc-match; need fc-list
+[[ -n "$ART" && -f "$ART" ]] || { usage; die "Artwork not found. Use -a FILE."; }
+[[ -z "$LOGO"  || -f "$LOGO"  ]] || die "Logo not found: $LOGO"
+[[ -z "$LOGO2" || -f "$LOGO2" ]] || die "Secondary logo not found: $LOGO2"
+case "$INSIDE_MODE" in fold|duplex|none) ;; *) die "INSIDE_MODE must be fold|duplex|none";; esac
+
+FB=$(resolve_font "$FONT")
+FH=$(resolve_font "${FONT_HEAD:-$FONT}")
+FS=$(resolve_font "${FONT_SPINE:-${FONT_HEAD:-$FONT}}")
+echo "Body font : $FB"
+echo "Head font : $FH"
+echo "Spine font: $FS"
+
+# ------------------------------------------------------------------------------
+# DERIVED VALUES
+# ------------------------------------------------------------------------------
+CH=$(px "$H_MM"); FLAP=$(px "$FLAP_MM"); SW=$(px "$SPINE_MM"); FW=$(px "$FRONT_MM")
+ARTW=$(( FLAP + SW + FW ))
+if [[ "$INSIDE_MODE" == fold ]]; then IW=$(px "$INSIDE_MM"); else IW=$FW; fi
+TOTAL=$ARTW; [[ "$INSIDE_MODE" == fold ]] && TOTAL=$(( ARTW + IW ))
+case "$PAPER" in
+  a4)     PW=$(px 210);   PH=$(px 297);;
+  letter) PW=$(px 215.9); PH=$(px 279.4);;
+  *) die "Unknown paper: $PAPER";;
+esac
+(( TOTAL < PW && CH < PH )) || die "Card does not fit on the page."
+X0=$(( (PW - TOTAL) / 2 )); Y0=$(( (PH - CH) / 2 ))
+MARGIN=$(px "$MARGIN_MM"); GAP=$(px "$GAP_MM")
+
+T=$(mktemp -d /tmp/jcard.XXXXXX)
+cleanup() {
+  if (( DEBUG )); then mkdir -p debug; cp "$T"/*.png debug/ 2>/dev/null || true; fi
+  rm -rf "$T"
+}
+trap cleanup EXIT
+
+# ------------------------------------------------------------------------------
+# 1. TEXT FILE (kept on disk) + EDITOR. Every section is optional.
+# ------------------------------------------------------------------------------
+if [[ ! -f "$TEXTFILE" ]]; then
+cat > "$TEXTFILE" <<'EOF'
+# Lines starting with # are ignored. Keep the [SECTION] headers.
+# Every section is optional: leave it empty and it will not be printed.
+# Blank lines inside [TRACKS] and [CREDITS] are preserved.
+# ARTIST and TITLE are used on the spine (and inside only if HEAD_ON_INSIDE=1).
+
+[ARTIST]
+ARTIST NAME
+
+[TITLE]
+RELEASE TITLE
+
+[CATALOG]
+CAT-001
+
+[TRACKS]
+Side A
+1. Track One
+2. Track Two
+3. Track Three
+
+Side B
+4. Track Four
+5. Track Five
+6. Track Six
+
+[CREDITS]
+Recorded by ...
+Year - Place
+
+[URL]
+https://example.com
+EOF
+fi
+
+grep -q '^\[ARTIST\]' "$TEXTFILE" \
+  || die "$TEXTFILE uses the old format. Delete it and run again to get the new template."
+
+if (( ! NO_EDIT )); then
+  EDITOR_CMD="${VISUAL:-${EDITOR:-nvim}}"
+  command -v "${EDITOR_CMD%% *}" >/dev/null 2>&1 || EDITOR_CMD=vi
+  echo "Opening $EDITOR_CMD to edit $TEXTFILE ..."
+  $EDITOR_CMD "$TEXTFILE"
+fi
+
+section() {
+  awk -v tag="[$1]" '
+    $0==tag {on=1; next}
+    /^\[[A-Z0-9_]+\]$/ {on=0}
+    on && $0 !~ /^#/ {print}
+  ' "$TEXTFILE" | sed -e '/./,$!d' | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}'
+}
+
+ARTIST=$(section ARTIST | head -n1 || true)
+TITLE=$(section TITLE | head -n1 || true)
+CATALOG=$(section CATALOG | head -n1 || true)
+TRACKS=$(section TRACKS)
+CREDITS=$(section CREDITS)
+URL=$(section URL | tr -d '[:space:]')
+HEADTXT="$ARTIST"
+if [[ -n "$ARTIST" && -n "$TITLE" ]]; then HEADTXT="$ARTIST"$'\n'"$TITLE"
+elif [[ -n "$TITLE" ]]; then HEADTXT="$TITLE"; fi
+
+# ------------------------------------------------------------------------------
+# TEXT FITTING (shrinks in 0.25 pt steps until the block fits)
+# ------------------------------------------------------------------------------
+fit_caption() {   # OUT WIDTH MAXH START_PT ALIGN FONT TEXT
+  local out="$1" w="$2" maxh="$3" size="$4" align="$5" font="$6" text h
+  text=$(esc "$7")
+  while :; do
+    $IM -background white -fill black -font "$font" \
+        -pointsize "$(ptpx "$size")" -interline-spacing "$LEADING" \
+        -gravity "$align" -size "${w}x" caption:"$text" "$out"
+    h=$($IM "$out" -format %h info:)
+    (( h <= maxh )) && break
+    if le "$size" "$MIN_SIZE"; then
+      warn "Block '$(head -n1 <<<"$7")...' does not fit even at ${MIN_SIZE}pt."
+      break
+    fi
+    size=$(dec "$size")
+  done
+}
+
+# ------------------------------------------------------------------------------
+# 2. ARTWORK (opaque, fill-cropped, B/W prepared)
+# ------------------------------------------------------------------------------
+echo "Processing artwork..."
+BW=()
+case "$BW_MODE" in
+  color)     BW=();;
+  gray)      BW=(-colorspace Gray -brightness-contrast "${ART_BRIGHTNESS}x${ART_CONTRAST}");;
+  halftone)  BW=(-colorspace Gray -brightness-contrast "${ART_BRIGHTNESS}x${ART_CONTRAST}" -ordered-dither "$HALFTONE");;
+  threshold) BW=(-colorspace Gray -brightness-contrast "${ART_BRIGHTNESS}x${ART_CONTRAST}" -threshold "${THRESHOLD}%");;
+  *) die "Unknown BW mode: $BW_MODE";;
+esac
+
+$IM "$ART" -auto-orient -background white -alpha remove -alpha off \
+    -resize "${ARTW}x${CH}^" -gravity "$ART_GRAVITY" \
+    -extent "${ARTW}x${CH}" +repage ${BW[@]+"${BW[@]}"} "$T/art.png"
+
+$IM "$T/art.png" -crop "${FW}x${CH}+$((FLAP+SW))+0" +repage "$T/front.png"
+$IM "$T/art.png" -crop "${FLAP}x${CH}+0+0" +repage "$T/flap.png"
+
+if [[ "$FLAP_STYLE" == white ]]; then $IM -size "${FLAP}x${CH}" xc:white "$T/flap.png"; fi
+if (( FLAP_FADE > 0 )); then $IM "$T/flap.png" -fill white -colorize "${FLAP_FADE}%" "$T/flap.png"; fi
+
+# --- Logos: left untouched (only resized) unless a silhouette mode is chosen --
+LOGOBOT=$(px "$LOGO_BOTTOM_MM")
+
+resolve_logo_color() {
+  case "$LOGO_TREAT" in
+    white|black|keep) printf '%s' "$LOGO_TREAT"; return;;
+  esac
+  local mean
+  mean=$($IM "$T/flap.png" -gravity south -crop "${FLAP}x$((CH/3))+0+0" +repage \
+         -colorspace Gray -format '%[fx:mean]' info:)
+  awk -v m="$mean" 'BEGIN{print (m<0.5) ? "white" : "black"}'
+}
+LCOL=$(resolve_logo_color)
+
+prep_logo() {   # in out width_mm
+  local w; w=$(px "$3")
+  if [[ "$LCOL" == keep ]]; then
+    # Untouched: original pixels, background and tones. Only auto-orient + resize.
+    $IM "$1" -auto-orient -resize "${w}x" "$2"
+  else
+    local bg=white neg=(-negate)
+    [[ "$LOGO_BG" == dark ]] && { bg=black; neg=(); }
+    $IM "$1" -auto-orient -background "$bg" -alpha remove -alpha off \
+        -colorspace Gray ${neg[@]+"${neg[@]}"} -level 15%,85% -alpha copy \
+        -channel RGB -fill "$LCOL" -colorize 100 +channel \
+        -resize "${w}x" "$2"
+  fi
+}
+
+LOGOS=()
+if [[ -n "$LOGO2" ]]; then prep_logo "$LOGO2" "$T/logo2.png" "$LOGO2_W_MM"; LOGOS+=("$T/logo2.png"); fi
+if [[ -n "$LOGO"  ]]; then prep_logo "$LOGO"  "$T/logo1.png" "$LOGO_W_MM";  LOGOS+=("$T/logo1.png"); fi
+
+if (( ${#LOGOS[@]} == 1 )); then
+  cp "${LOGOS}" "$T/logo_stack.png"
+elif (( ${#LOGOS[@]} == 2 )); then
+  $IM -size "1x$(px "$LOGO_GAP_MM")" xc:none "$T/logo_gap.png"
+  $IM "${LOGOS}" "$T/logo_gap.png" "${LOGOS}" \
+      -background none -gravity center -append "$T/logo_stack.png"
+fi
+if (( ${#LOGOS[@]} > 0 )); then
+  $IM "$T/flap.png" "$T/logo_stack.png" -gravity south \
+      -geometry "+0+${LOGOBOT}" -compose over -composite \
+      -background white -alpha remove -alpha off "$T/flap.png"
+fi
+
+# ------------------------------------------------------------------------------
+# 3. SPINE (optional text, auto-fit)
+# ------------------------------------------------------------------------------
+echo "Processing spine..."
+if [[ "$SPINE_STYLE" == black ]]; then BG=black; FG=white; else BG=white; FG=black; fi
+if [[ -n "$ARTIST" && -n "$TITLE" ]]; then MAIN="$ARTIST   -   $TITLE"
+else MAIN="${ARTIST}${TITLE}"; fi
+
+AVAIL=$(( CH - 2*MARGIN ))
+if [[ -n "$CATALOG" ]]; then
+  CATW=$($IM -font "$FS" -pointsize "$(ptpx "$SIZE_CAT")" label:"$(esc "$CATALOG")" -format %w info:)
+  AVAIL=$(( AVAIL - CATW - 3*GAP ))
+fi
+S="$SIZE_SPINE"
+if [[ -n "$MAIN" ]]; then
+  while :; do
+    MW=$($IM -font "$FS" -pointsize "$(ptpx "$S")" label:"$(esc "$MAIN")" -format %w info:)
+    (( MW <= AVAIL )) && break
+    if le "$S" "$MIN_SIZE"; then warn "Spine text too long; shorten artist/title."; break; fi
+    S=$(dec "$S")
+  done
+fi
+
+SPARGS=()
+[[ -n "$MAIN" ]] && SPARGS+=(-gravity west -pointsize "$(ptpx "$S")" -annotate "+${MARGIN}+0" "$(esc "$MAIN")")
+[[ -n "$CATALOG" ]] && SPARGS+=(-gravity east -pointsize "$(ptpx "$SIZE_CAT")" -annotate "+${MARGIN}+0" "$(esc "$CATALOG")")
+
+$IM -size "${CH}x${SW}" xc:"$BG" -font "$FS" -fill "$FG" \
+    ${SPARGS[@]+"${SPARGS[@]}"} -rotate "$SPINE_ROTATE" +repage "$T/spine.png"
+
+if [[ "$SPINE_STYLE" == white ]]; then
+  $IM "$T/spine.png" -fill black -draw "rectangle 0,0 1,$((CH-1))" \
+      -draw "rectangle $((SW-2)),0 $((SW-1)),$((CH-1))" "$T/spine.png"
+fi
+
+# ------------------------------------------------------------------------------
+# 4. INSIDE PANEL (optional blocks, auto-fit)
+# ------------------------------------------------------------------------------
+if [[ "$INSIDE_MODE" != none ]]; then
+  echo "Processing inside panel..."
+  FM=$(px "$FRAME_MARGIN_MM"); FP=$(px "$FRAME_PAD_MM")
+  TW=$(( IW - 2*(FM+FP) )); TH=$(( CH - 2*(FM+FP) ))
+
+  PARTS=(); N=0
+  $IM -size "${TW}x${GAP}" xc:white "$T/gap.png"
+  add_block() {   # name maxh_fraction start_pt align font text
+    [[ -z "$6" ]] && return 0
+    local maxh; maxh=$(awk -v t="$TH" -v f="$2" 'BEGIN{printf "%d", t*f}')
+    fit_caption "$T/blk_$1.png" "$TW" "$maxh" "$3" "$4" "$5" "$6"
+    if (( N > 0 )); then PARTS+=("$T/gap.png"); fi
+    PARTS+=("$T/blk_$1.png"); N=$((N+1))
+    return 0
+  }
+  if (( HEAD_ON_INSIDE )); then add_block head 0.15 "$SIZE_HEAD" center "$FH" "$HEADTXT"; fi
+  add_block tracks  0.55 "$SIZE_TRACKS"  "$TRACK_ALIGN" "$FB" "$TRACKS"
+  add_block credits 0.25 "$SIZE_CREDITS" center "$FB" "$CREDITS"
+  add_block url     0.06 "$SIZE_URL"     center "$FB" "$URL"
+
+  $IM -size "${IW}x${CH}" xc:white "$T/inside.png"
+  if (( FRAME )); then
+    $IM "$T/inside.png" -fill none -stroke black -strokewidth 2 \
+        -draw "rectangle $FM,$FM $((IW-FM)),$((CH-FM))" "$T/inside.png"
+  fi
+  if (( N > 0 )); then
+    $IM -background white "${PARTS[@]}" -append \
+        -gravity center -extent "${TW}x${TH}" "$T/text_block.png"
+    $IM "$T/inside.png" "$T/text_block.png" -gravity center -composite "$T/inside.png"
+  fi
+fi
+
+# ------------------------------------------------------------------------------
+# 5. PAGE 1 (outer; inside panel attached when INSIDE_MODE=fold)
+# ------------------------------------------------------------------------------
+PANELS=("$T/flap.png" "$T/spine.png" "$T/front.png")
+[[ "$INSIDE_MODE" == fold ]] && PANELS+=("$T/inside.png")
+$IM "${PANELS[@]}" +append "$T/outer.png"
+
+MARKARGS=()
+if (( CROP_MARKS )); then
+  XS=(0 "$FLAP" $((FLAP+SW)))
+  if [[ "$INSIDE_MODE" == fold ]]; then XS+=("$ARTW" $((TOTAL-1))); else XS+=($((ARTW-1))); fi
+  for xx in "${XS[@]}"; do
+    X=$(( X0 + xx ))
+    MARKARGS+=(-draw "line $X,$((Y0-60)) $X,$((Y0-15))" -draw "line $X,$((Y0+CH+15)) $X,$((Y0+CH+60))")
+  done
+  for yy in 0 $((CH-1)); do
+    Y=$(( Y0 + yy ))
+    MARKARGS+=(-draw "line $((X0-60)),$Y $((X0-15)),$Y" -draw "line $((X0+TOTAL+15)),$Y $((X0+TOTAL+60)),$Y")
+  done
+fi
+$IM -size "${PW}x${PH}" xc:white "$T/outer.png" -geometry "+${X0}+${Y0}" -composite \
+    -stroke black -strokewidth 1 ${MARKARGS[@]+"${MARKARGS[@]}"} "$T/page1.png"
+
+PAGES=("$T/page1.png")
+if [[ "$INSIDE_MODE" == duplex ]]; then
+  # Long-edge flip: the back of the front panel lands on the LEFT of the block.
+  $IM -size "${PW}x${PH}" xc:white "$T/inside.png" -geometry "+${X0}+${Y0}" \
+      -composite "$T/page2.png"
+  PAGES+=("$T/page2.png")
+fi
+
+# ------------------------------------------------------------------------------
+# 6. PDF (every page flattened to opaque 8-bit RGB first)
+# ------------------------------------------------------------------------------
+FLAT=(); i=0
+for p in "${PAGES[@]}"; do
+  i=$((i+1))
+  $IM "$p" -background white -alpha remove -alpha off \
+      -colorspace sRGB -type TrueColor -depth 8 "$T/flat_$i.png"
+  FLAT+=("$T/flat_$i.png")
+done
+$IM "${FLAT[@]}" -units PixelsPerInch -density "$DPI" -compress Zip "$OUT"
+
+echo "=============================================================================="
+echo "Done: '$OUT'  (text kept in '$TEXTFILE'; reuse it with --no-edit)"
+if [[ "$INSIDE_MODE" == fold ]]; then
+  echo "Print at 100% on ONE side. Fold the right panel behind the front cover."
+else
+  echo "Print at 100%. For duplex, flip on the LONG edge."
+fi
+echo "=============================================================================="

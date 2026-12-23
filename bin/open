@@ -7,7 +7,7 @@ case "$1" in
         setsid -f foot bash -c 'exec mpv --profile=analyzer "$1"' _ "$1"
     ;;
 
-    *.mp4|*.mkv|*.webm|*.avi|*.mpg|*.mov|*.wmv)
+    *.mp4|*.mkv|*.webm|*.avi|*.mpg|*.mpeg|*.mov|*.wmv)
         setsid -f mpv "$1" >/dev/null 2>&1
         ;;
 
