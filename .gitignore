@@ -10,3 +10,4 @@ navidrome-backup/
 *.sqlite
 bin/cache/
 bin/plugins/
+share/applications/intent.cache
