@@ -258,7 +258,7 @@ The local network is set by `LAN_CIDR` at the top of `install` (`192.168.15.0/24
 
 ## Maintenance
 
-- **Packages:** run `bin/pkglist`, or edit `packages/*.txt`. The PC list needs `navidrome`, `ffmpeg`, `go`, `tinygo`, `binaryen`, `zip`, `sqlite`, `tailscale` and `openssh`.
+- **Packages:** run `bin/pkglist`, or edit `packages/*.txt`. The PC list needs `navidrome`, `ffmpeg`, `go`, `tinygo`, `binaryen`, `zip`, `sqlite`, `zstd`, `tailscale` and `openssh`.
 - **New symlink:** add `"path-in-repo:path-in-home"` to a `LINKS_*` list in `install`.
 - **New service:** add it to the `SYSTEMD_*` or `RUNIT_*` lists in `install`.
 - **Firewall:** edit section 11 of `install`. Change the local network with `LAN_CIDR`.

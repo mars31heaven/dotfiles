@@ -42,7 +42,7 @@ exec > >(tee -a "$LOG_FILE") 2>&1
 # depend on the init system rather than on the machine.
 #
 # The PC list must also contain: navidrome (repo or AUR), ffmpeg, go,
-# tinygo, binaryen, zip, sqlite, tailscale, openssh.
+# tinygo, binaryen, zip, sqlite, zstd, tailscale, openssh.
 # ============================================================
 
 BASE_PKGS=(base-devel git)
