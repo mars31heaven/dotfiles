@@ -18,4 +18,5 @@ alias \
     M="cd /mnt && ls" \
     T="cd /tmp && ls" \
     aee="cd ~/Documents/audio_edit_recordings && ls" \
-    dw="cd ~/Documents/Work && ls"
+    dw="cd ~/Documents/Work && ls" \
+    S1="cd ~/Music/Soulseek && ls"

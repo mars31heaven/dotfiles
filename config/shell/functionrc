@@ -1,37 +1,52 @@
-# ── Personal functions ────────────────────────────────────────
+# ============================================================================
+#  functionrc — personal shell functions
+#  Sourced from .zshrc. A couple of functions are exported for bash subshells.
+#  Order: guard → discovery/navigation → file utilities → notes →
+#         zsh widgets & keybindings
+# ============================================================================
 
+# ---------------------------------------------------------------------------
+# 0. Guard — interactive shells only
+# ---------------------------------------------------------------------------
+case $- in
+    *i*) ;;
+    *) return ;;
+esac
+
+# ---------------------------------------------------------------------------
+# 1. Discovery / navigation
+# ---------------------------------------------------------------------------
+
+# Open a file with `o`: fuzzy-find files under $PWD, preview, then open.
 o() {
-    local file
-    local preview_script
-    local fzfpreview_script
+    local file preview_script fzfpreview_script
 
     # Locate your existing lf preview script.
-    #
     # This can be a symlink in ~/.dotfiles/bin, provided it is executable.
-    preview_script="$(command -v preview)" || {
-        print -u2 "Error: preview was not found in PATH."
+    preview_script=$(command -v preview) || {
+        printf '%s\n' "Error: preview was not found in PATH." >&2
         return 1
     }
 
-    fzfpreview_script="$(command -v fzfpreview)" || {
-        print -u2 "Error: fzfpreview was not found in PATH."
+    fzfpreview_script=$(command -v fzfpreview) || {
+        printf '%s\n' "Error: fzfpreview was not found in PATH." >&2
         return 1
     }
 
-    if [[ ! -x "$preview_script" ]]; then
-        print -u2 "Error: preview is not executable: $preview_script"
+    [[ -x "$preview_script" ]] || {
+        printf 'Error: preview is not executable: %s\n' "$preview_script" >&2
         return 1
-    fi
+    }
 
-    if [[ ! -x "$fzfpreview_script" ]]; then
-        print -u2 "Error: fzfpreview is not executable: $fzfpreview_script"
+    [[ -x "$fzfpreview_script" ]] || {
+        printf 'Error: fzfpreview is not executable: %s\n' "$fzfpreview_script" >&2
         return 1
-    fi
+    }
 
     # fzf preview processes inherit exported variables.
     export PREVIEW_SCRIPT="$preview_script"
 
-    file="$(
+    file=$(
         find "$PWD" \
             -mindepth 1 \
             \( -type d -name '.*' -prune \) -o \
@@ -45,69 +60,91 @@ o() {
             --header="From: $PWD | Hidden child files/directories excluded" \
             --preview="$fzfpreview_script {} \$fzfpreview_COLUMNS" \
             --preview-window='right:65%:wrap'
-    )" || return
+    ) || return
 
     [[ -n "$file" ]] || return
 
     open "$file"
 }
 
+# Print this host's global IPv4 addresses, one per line.
 ipa() {
-    ip addr | grep 192 | awk '{print $2}' | sed 's/\/24//'
+    ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1
 }
 
+# Open lf and cd the calling shell to lf's final directory.
 lfcd() {
     local tmp dir
 
-    tmp=$(mktemp)
+    tmp=$(mktemp) || return
     lf -last-dir-path="$tmp" "$@"
 
     if [[ -f "$tmp" ]]; then
         dir=$(<"$tmp")
-        rm -f "$tmp" >/dev/null
+        command rm -f -- "$tmp"
         [[ -d "$dir" && "$dir" != "$PWD" ]] && cd -- "$dir"
     fi
 }
 
+# Fuzzy-pick a directory under $PWD and cd into it.
 fcd() {
     local dir
-    dir=$(find . -type d | fzf --layout=reverse) || return
-    cd -- "$dir"
+    dir=$(find . -type d 2>/dev/null | fzf --layout=reverse) || return
+    [[ -n "$dir" ]] && cd -- "$dir"
 }
 
+# ---------------------------------------------------------------------------
+# 2. File utilities
+# ---------------------------------------------------------------------------
+
+# Losslessly rotate a JPEG. Usage: rotate <deg> <file>
 rotate() {
-    local deg="$1"
-    local file="$2"
+    local deg=$1 file=$2
 
-    [[ -f "$file" ]] || return 1
+    [[ -n "$deg" && -n "$file" ]] || {
+        printf 'Usage: rotate <degrees> <file.jpg>\n' >&2
+        return 2
+    }
+    [[ -f "$file" ]] || {
+        printf 'rotate: no such file: %s\n' "$file" >&2
+        return 1
+    }
 
-    jpegtran -rotate "$deg" -copy all "$file" > "${file}.tmp" && mv "${file}.tmp" "$file"
+    jpegtran -rotate "$deg" -copy all "$file" > "${file}.tmp" \
+        && mv "${file}.tmp" "$file"
 }
 
-if [ -n "$BASH_VERSION" ]; then
-    export -f rotate
+# Make rotate available to bash subshells (no-op in zsh).
+[[ -n "$BASH_VERSION" ]] && export -f rotate
+
+# ---------------------------------------------------------------------------
+# 3. Notes
+# ---------------------------------------------------------------------------
+
+# Append a dated line to your wiki todo list.
+ta() { printf '%s %s\n' "$(date +%F)" "$*" >> "$WIKI_DIR/todo.txt"; }
+
+# ---------------------------------------------------------------------------
+# 4. zsh widgets & keybindings
+# ---------------------------------------------------------------------------
+if [[ -n "$ZSH_VERSION" ]]; then
+
+    # Open lf in the active shell and keep lf's final directory.
+    lfcd_widget() {
+        zle -I
+        lfcd
+        zle reset-prompt
+    }
+    zle -N lfcd_widget
+    bindkey -M emacs '^O' lfcd_widget
+    bindkey -M viins '^O' lfcd_widget
+
+    bindkey -s '^a' 'bc -lq\n'
+    bindkey -s '^f' 'fcd\n'
+
+    autoload -Uz edit-command-line
+    zle -N edit-command-line
+    bindkey '^v' edit-command-line
+
+    bindkey -s '^e' '$EDITOR\n'
 fi
-
-ta() { echo "$(date +%F) $*" >> "$WIKI_DIR/todo.txt"; }
-
-# ── Personal shortcuts ───────────────────────────────────────
-
-# Open lf in the active shell and keep lf's final directory.
-lfcd_widget() {
-    zle -I
-    lfcd
-    zle reset-prompt
-}
-
-zle -N lfcd_widget
-bindkey -M emacs '^O' lfcd_widget
-bindkey -M viins '^O' lfcd_widget
-
-bindkey -s '^a' 'bc -lq\n'
-bindkey -s '^f' 'fcd\n'
-
-autoload -Uz edit-command-line
-zle -N edit-command-line
-bindkey '^v' edit-command-line
-
-bindkey -s '^e' '$EDITOR\n'

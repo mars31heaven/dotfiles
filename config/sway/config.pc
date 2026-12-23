@@ -318,6 +318,8 @@ bindsym $mod+r mode "resize"
     for_window [app_id="reaper"] inhibit_idle open
 
     # Autostart
+    exec dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
+
     exec autotiling --limit 2
 
     exec swaybg -c 313131

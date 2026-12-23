@@ -1,52 +1,58 @@
-# Root commands
+# ============================================================================
+#  aliasrc — interactive shell aliases
+#  Sourced from the shell's rc file (.zshrc).
+#  Order: helpers → navigation → files → viewing → system → packages →
+#         git → network → media → personal tools → misc
+# ============================================================================
+
+# ---------------------------------------------------------------------------
+# 0. Helpers
+# ---------------------------------------------------------------------------
+# Only run in interactive shells (safe if sourced from a non-interactive rc)
+case $- in
+    *i*) ;;
+    *) return ;;
+esac
+
+# ---------------------------------------------------------------------------
+# 1. Root / privileged commands
+# ---------------------------------------------------------------------------
 for command in mount umount reboot poweroff shutdown pacman rsm; do
     alias "$command"="sudo $command"
 done
 unset command
 
-# Neovim
-alias vv="sudo nvim"
-
-# Utilities
-alias \
-    grep="grep -i --color=auto" \
-    diff="diff --color=auto" \
-    rm="rm -Iv" \
-    cp="cp -riv" \
-    mv="mv -iv" \
-    vidir="vidir -v" \
-    mkdir="mkdir -p"
-
-# Pacman / yay
-alias \
-    p="sudo pacman" \
-    pyu="sudo pacman -Syu" \
-    y="yay" \
-    rmpkg="sudo pacman -Rdd" \
-    ph="bat /var/log/pacman.log" \
-    fixpacman="sudo rm /var/lib/pacman/db.lck"
-
-alias big='expac -H M "%m\t%n" | sort -h | nl'
-alias gitpkg='pacman -Q | grep -i "\-git" | wc -l'
-alias cleanup='orphans=$(pacman -Qtdq); [ -n "$orphans" ] && sudo pacman -Rns $orphans'
-alias exr="expac --timefmt='%Y-%m-%d %T' '%l\t%n %v' | sort | tail -200 | nl"
-alias latest="grep -Ff <(pacman -Qeq) /var/log/pacman.log | grep 'installed' | tail -n 20"
-
-# Neovim
-[ -x "$(command -v nvim)" ] && alias vim="nvim" vimdiff="nvim -d"
-
-# Utilities
+# ---------------------------------------------------------------------------
+# 2. Navigation & directories
+# ---------------------------------------------------------------------------
 alias \
     ..="cd .." \
     ...="cd ../.." \
     ....="cd ../../.." \
     .....="cd ../../../.." \
-    ......="cd ../../../../.." \
-    v="$EDITOR" \
-    vi="$EDITOR" \
-    ls="eza" \
+    ......="cd ../../../../.."
+
+# ---------------------------------------------------------------------------
+# 3. File operations
+# ---------------------------------------------------------------------------
+alias \
+    rm="rm -Iv" \
+    rmr="rm -r" \
+    cp="cp -riv" \
+    mv="mv -iv" \
+    mkdir="mkdir -p" \
+    vidir="vidir -v" \
+    tarnow="tar -acf" \
+    untar="tar -xvf" \
+    fatsort="sudo fatsort -L en_US.UTF-8"
+
+# ---------------------------------------------------------------------------
+# 4. Viewing: listing, text, diff
+# ---------------------------------------------------------------------------
+alias \
     eza="eza --color=always --group-directories-first" \
-    l="eza" \
+    ls="eza --color=always --group-directories-first" \
+    l="eza --color=always --group-directories-first" \
     ll="eza -lht modified" \
     lll="eza -alht modified" \
     lr="eza -R" \
@@ -55,13 +61,65 @@ alias \
     lh="eza -lhs modified | head -n 40" \
     lhr="eza -lrhs modified | head -n 40" \
     t="eza --tree" \
-    g="grep -i --color=auto" \
-    lg="ls | grep -i --color=auto" \
-    cat="bat" \
-    c="cat" \
-    rmr="rm -r" \
     dir="dir --color=auto" \
-    vdir="vdir --color=auto" \
+    vdir="vdir --color=auto"
+
+alias \
+    cat="bat" \
+    c="bat" \
+    grep="grep -i --color=auto" \
+    g="grep" \
+    lg="ls | grep" \
+    diff="diff --color=auto" \
+    pgr="nvimpager"
+
+# ---------------------------------------------------------------------------
+# 5. Editors / Neovim
+# ---------------------------------------------------------------------------
+alias vv="sudo nvim"
+
+# Fall back to vim/nvim only if the binary exists
+if command -v nvim >/dev/null 2>&1; then
+    alias vim="nvim" vimdiff="nvim -d"
+fi
+
+# NOTE: requires $EDITOR to be exported before this file is sourced
+alias \
+    v="$EDITOR" \
+    vi="$EDITOR" \
+    wi="vim -c VimwikiIndex" \
+    td='nvim "$WIKI_DIR/todo.txt" +'
+
+# ---------------------------------------------------------------------------
+# 6. System info / maintenance
+# ---------------------------------------------------------------------------
+alias \
+    hw="hwinfo --short" \
+    duf="duf --hide-fs tmpfs --hide-mp '/efi,/boot,/dev,/sys/firmware/efi/efivars'" \
+    ncdu="ncdu --color off" \
+    printdraft="lp -o Draft"
+
+# ---------------------------------------------------------------------------
+# 7. Package management (pacman / yay)
+# ---------------------------------------------------------------------------
+alias \
+    p="sudo pacman" \
+    pyu="sudo pacman -Syu" \
+    y="yay" \
+    rmpkg="sudo pacman -Rdd" \
+    ph="bat /var/log/pacman.log"
+
+alias fixpacman="sudo rm /var/lib/pacman/db.lck"
+alias big='expac -H M "%m\t%n" | sort -h | nl'
+alias gitpkg='pacman -Q | grep -i "\-git" | wc -l'
+alias cleanup='orphans=$(pacman -Qtdq); [ -n "$orphans" ] && sudo pacman -Rns $orphans'
+alias exr="expac --timefmt='%Y-%m-%d %T' '%l\t%n %v' | sort | tail -200 | nl"
+alias latest="grep -Ff <(pacman -Qeq) /var/log/pacman.log | grep 'installed' | tail -n 20"
+
+# ---------------------------------------------------------------------------
+# 8. Git
+# ---------------------------------------------------------------------------
+alias \
     gi="git" \
     gst="git status" \
     gcl="git clone" \
@@ -71,67 +129,71 @@ alias \
     gre="git restore" \
     gcm="git commit -m" \
     gca="git commit -a" \
-    gpu="git push" \
-    ytdl="yt-dlp" \
-    yta="yt-dlp -x -f bestaudio --no-keep-video" \
-    ncdu="ncdu --color off" \
+    gpu="git push"
+
+# ---------------------------------------------------------------------------
+# 9. Network / download / sync
+# ---------------------------------------------------------------------------
+alias \
+    wget="wget -c" \
     rs="rsync -rvP" \
     fd="fd --unrestricted" \
-    wi="vim -c VimwikiIndex" \
-    sca="scrcpy" \
-    pgr="nvimpager" \
-    fatsort="sudo fatsort -L en_US.UTF-8" \
-    tarnow="tar -acf" \
-    untar="tar -xvf" \
-    wget="wget -c" \
-    hw="hwinfo --short" \
-    printdraft="lp -o Draft" \
-    findflac="fd -e flac -x echo "{//}" | sort -u" \
-    ae="audioedit" \
-    td='nvim "$WIKI_DIR/todo.txt" +'
+    ytdl="yt-dlp" \
+    yta="yt-dlp -x -f bestaudio --no-keep-video"
+alias findflac="fd -e flac -x echo \"{//}\" | sort -u"
 
-# mpv
-    alias \
+# ---------------------------------------------------------------------------
+# 10. Media & hardware
+# ---------------------------------------------------------------------------
+alias \
     mm="mpv --profile=music" \
-    ma="mpv --profile=analyzer"
+    ma="mpv --profile=analyzer" \
+    ae="audioedit" \
+    sca="scrcpy"
 
-# --- albumlog ---
-#
-# --- log ---
-alias al="albumlog"                      # browse (list)
-alias ald="albumlog add"                 # log an album
-alias ale="albumlog edit"                # ale 12
-alias alf="albumlog fav"                 # alf 12 (toggle ♥)
-alias alr="albumlog rm"                  # alr 12
-alias als="albumlog stats"
+# ---------------------------------------------------------------------------
+# 11. Personal tools — albumlog
+# ---------------------------------------------------------------------------
+# Browse / log
+alias \
+    al="albumlog" \
+    ald="albumlog add" \
+    ale="albumlog edit" \
+    alf="albumlog fav" \
+    alr="albumlog rm" \
+    als="albumlog stats"
 
-# --- list views ---
-alias alt="albumlog -s times"            # most logged first
-alias ala="albumlog --all"               # every entry
-alias alh="albumlog -f"                  # favorites only (heart)
-alias alv="albumlog -F vinyl"            # only vinyl
+# List views
+alias \
+    alt="albumlog -s times" \
+    ala="albumlog --all" \
+    alh="albumlog -f" \
+    alv="albumlog -F vinyl"
 
-# --- summaries ---
-alias alar="albumlog artists"
-alias aly="albumlog years"
-alias alyl="albumlog years --listened"
-alias alg="albumlog tags genre"
-alias alc="albumlog tags country"
-alias alfm="albumlog tags format"
+# Summaries
+alias \
+    alar="albumlog artists" \
+    aly="albumlog years" \
+    alyl="albumlog years --listened" \
+    alg="albumlog tags genre" \
+    alc="albumlog tags country" \
+    alfm="albumlog tags format"
 
-# --- MPD (log) ---
-alias alp="albumlog play"                # alp 12
-alias alpp="albumlog play pick"          # random digital album
-alias alpf="albumlog play pick fav"      # random digital favorite
+# Playback (MPD)
+alias \
+    alp="albumlog play" \
+    alpp="albumlog play pick" \
+    alpf="albumlog play pick fav"
 
-# --- wishlist ---
-alias aw="albumlog wish"
-alias awd="albumlog wish add"
-alias awe="albumlog wish edit"           # awe 3
-alias aws="albumlog wish star"           # aws 3 (toggle ★)
-alias awr="albumlog wish rm"             # awr 3
-alias awx="albumlog wish done"           # awx 3 (checked off, moves to log)
-alias awi="albumlog wish -p"             # priority only
-alias awp="albumlog wish pick"           # random pick, then offers MPD
-alias awpp="albumlog wish pick -p"       # random priority pick
-alias awy="albumlog wish play"           # awy 3 (play in MPD)
+# Wishlist
+alias \
+    aw="albumlog wish" \
+    awd="albumlog wish add" \
+    awe="albumlog wish edit" \
+    aws="albumlog wish star" \
+    awr="albumlog wish rm" \
+    awx="albumlog wish done" \
+    awi="albumlog wish -p" \
+    awp="albumlog wish pick" \
+    awpp="albumlog wish pick -p" \
+    awy="albumlog wish play"
