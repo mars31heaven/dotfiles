@@ -135,16 +135,15 @@ A custom plugin, written in Go and built with TinyGo, scrobbles plays from Navid
 
 ### Database backup
 
-- `bin/navidromebackup` makes a consistent copy with `sqlite3 .backup`, checks it, and keeps only the newest 2 in `~/Documents/backups/navidrome` (mode 700). Set `NAVIDROME_BACKUP_KEEP` to change the number.
+- `bin/navidromebackup` makes a consistent copy with `sqlite3 .backup`, checks it, compresses it with `zstd`, and keeps only the newest 2 in `~/Documents/backups/navidrome` (mode 700). Set `NAVIDROME_BACKUP_KEEP` to change the number.
 - `navidromebackup.timer` runs it daily.
 - The backups contain secrets (Libre.fm values and user data). Never commit them.
 - **Restore:**
   ```sh
   systemctl --user stop navidrome
-  cp <backup>.db ~/.config/navidrome/navidrome.db
+  zstd -d -c <backup>.db.zst > ~/.config/navidrome/navidrome.db
   rm -f ~/.config/navidrome/navidrome.db-wal ~/.config/navidrome/navidrome.db-shm
   systemctl --user start navidrome
-  ```
 
 ## Remote access (PC)
 

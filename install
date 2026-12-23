@@ -690,8 +690,8 @@ if [ "$SERVER" = true ]; then
     info "Setting up Navidrome"
 
     mkdir -p "$HOME/.config/navidrome/plugins"
-    mkdir -p "$HOME/backups/navidrome"
-    chmod 700 "$HOME/backups/navidrome"
+    mkdir -p "$HOME/Documents/backups/navidrome"
+    chmod 700 "$HOME/Documents/backups/navidrome"
 
     # Builds the plugin from src/librefmplugin and copies it to
     # ~/.config/navidrome/plugins. Needs go, tinygo, binaryen and zip.
@@ -798,7 +798,7 @@ if [ "$SERVER" = true ]; then
     info "  1. sudo tailscale up            (log in through the browser link)"
     info "  2. Restore the Navidrome database backup if you have one:"
     info "       systemctl --user stop navidrome"
-    info "       cp <backup>.db ~/.config/navidrome/navidrome.db"
+    info "       zstd -d -c <backup>.db.zst > ~/.config/navidrome/navidrome.db"
     info "       rm -f ~/.config/navidrome/navidrome.db-wal ~/.config/navidrome/navidrome.db-shm"
     info "       systemctl --user start navidrome"
     info "  3. Navidrome web UI > Plugins > Libre.fm Scrobbler:"
