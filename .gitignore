@@ -1,0 +1,10 @@
+# Plugin build artifacts (rebuilt by librefmpluginbuild)
+*.wasm
+*.ndp
+
+# Navidrome data, never commit
+*.db
+*.db-shm
+*.db-wal
+navidrome-backup/
+*.sqlite
