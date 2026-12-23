@@ -8,3 +8,5 @@
 *.db-wal
 navidrome-backup/
 *.sqlite
+bin/cache/
+bin/plugins/
