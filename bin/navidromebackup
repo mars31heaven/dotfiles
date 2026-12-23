@@ -4,7 +4,7 @@ set -e
 
 DB="$HOME/.config/navidrome/navidrome.db"
 DEST="${NAVIDROME_BACKUP_DIR:-$HOME/Documents/backups/navidrome}"
-KEEP="${NAVIDROME_BACKUP_KEEP:-14}"
+KEEP="${NAVIDROME_BACKUP_KEEP:-2}"
 
 mkdir -p "$DEST"
 chmod 700 "$DEST"
@@ -16,6 +16,7 @@ chmod 600 "$OUT"
 # Check the copy before pruning old ones
 [ "$(sqlite3 "$OUT" 'PRAGMA integrity_check;')" = "ok" ] || {
 	echo "Integrity check failed for $OUT" >&2
+	rm -f -- "$OUT"
 	exit 1
 }
 

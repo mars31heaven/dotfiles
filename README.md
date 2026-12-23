@@ -118,6 +118,7 @@ The system is built around the keyboard, plain text and small scripts that each 
 - **Config:** `config/navidrome/navidrome.toml` is linked to `~/.config/navidrome/navidrome.toml`. It sets `MusicFolder` and `DataFolder` (`~/.config/navidrome`).
 - **Service:** `navidrome.service` is a user unit (`systemctl --user status navidrome`). The web UI listens on port 4533.
 - **Data:** the database (`navidrome.db`), artwork and plugins live in `~/.config/navidrome`. Only single files are linked, so none of this enters the repository.
+- **Scans:** manual only, like MPD. `navidrome.toml` turns off the startup scan, the schedule and the file watcher. After `mpc update --wait`, start a scan from the web UI (activity menu), or run `navidrome scan --configfile ~/.config/navidrome/navidrome.toml`.
 - **Upgrades:** the database migrates on the first start of a new version, which can take about a minute on a large library. Back it up before upgrading. If errors such as `cannot read time.Time ... want INTEGER Unix milliseconds` appear afterwards, restart the service so the old process is replaced.
 
 ### Libre.fm scrobbler plugin
@@ -134,7 +135,7 @@ A custom plugin, written in Go and built with TinyGo, scrobbles plays from Navid
 
 ### Database backup
 
-- `bin/navidromebackup` makes a consistent copy with `sqlite3 .backup`, checks it, and keeps the newest 14 in `~/backups/navidrome` (mode 700).
+- `bin/navidromebackup` makes a consistent copy with `sqlite3 .backup`, checks it, and keeps only the newest 2 in `~/Documents/backups/navidrome` (mode 700). Set `NAVIDROME_BACKUP_KEEP` to change the number.
 - `navidromebackup.timer` runs it daily.
 - The backups contain secrets (Libre.fm values and user data). Never commit them.
 - **Restore:**
