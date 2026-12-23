@@ -1,0 +1,52 @@
+{
+  "name": "Libre.fm Scrobbler",
+  "author": "mrcl",
+  "version": "0.2.0",
+  "description": "Scrobbles plays to Libre.fm",
+  "website": "https://libre.fm",
+  "permissions": {
+    "users": {
+      "reason": "Receive listening events for assigned users"
+    },
+    "http": {
+      "reason": "Send scrobbles to Libre.fm",
+      "requiredHosts": ["libre.fm"]
+    }
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "api_key": {
+          "type": "string",
+          "title": "API key",
+          "description": "32-character hex string used when you got the session key",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "api_secret": {
+          "type": "string",
+          "title": "API secret",
+          "description": "32-character hex string used when you got the session key",
+          "minLength": 32,
+          "maxLength": 32
+        },
+        "session_key": {
+          "type": "string",
+          "title": "Session key",
+          "description": "Session key returned by Libre.fm",
+          "minLength": 1
+        }
+      },
+      "required": ["api_key", "api_secret", "session_key"]
+    },
+    "uiSchema": {
+      "type": "VerticalLayout",
+      "elements": [
+        { "type": "Control", "scope": "#/properties/api_key" },
+        { "type": "Control", "scope": "#/properties/api_secret" },
+        { "type": "Control", "scope": "#/properties/session_key" }
+      ]
+    }
+  }
+}

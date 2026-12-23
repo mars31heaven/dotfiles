@@ -1,0 +1,8 @@
+[Unit]
+Description=Back up Navidrome database
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=%h/.dotfiles/bin/navidromebackup

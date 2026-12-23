@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+SRC="$HOME/.dotfiles/src/navidrome-librefm"
+NDSRC="$HOME/navidrome-src"
+DEST="$HOME/.config/navidrome/plugins"
+
+[ -d "$NDSRC" ] || git clone --depth 1 https://github.com/navidrome/navidrome.git "$NDSRC"
+
+cd "$SRC"
+go mod tidy
+tinygo build -o plugin.wasm -target wasip1 -buildmode=c-shared .
+zip -j librefm.ndp manifest.json plugin.wasm
+mkdir -p "$DEST"
+cp librefm.ndp "$DEST/"
+rm -f plugin.wasm librefm.ndp
+systemctl --user restart navidrome

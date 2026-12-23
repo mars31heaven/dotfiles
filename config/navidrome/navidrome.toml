@@ -1,0 +1,31 @@
+# --- Library (same path MPD uses) ---
+MusicFolder = "/home/mrcl/Music"
+
+# --- Storage ---
+DataFolder  = "/home/mrcl/.config/navidrome"
+CacheFolder = "/home/mrcl/.cache/navidrome"
+
+# --- Network ---
+Address = "0.0.0.0"          # reachable from your LAN
+Port    = 4533
+
+# --- Scanning ---
+# Scheduled scans are more reliable than file watching with symlinked folders.
+Scanner.Schedule = "@every 24h"
+
+# --- Streaming / caching ---
+TranscodingCacheSize = "500MB"
+ImageCacheSize       = "200MB"
+EnableTranscodingConfig = false   # keep transcoding settings locked down
+
+# --- Sessions ---
+SessionTimeout = "168h"      # stay logged in for 7 days
+
+# --- UI / features ---
+DefaultTheme   = "Dark"
+EnableSharing  = true       # share links; leave off on a LAN-only server
+EnableDownloads = true
+EnableStarRating = true
+
+# --- Privacy: no telemetry or external lookups ---
+EnableInsightsCollector = false

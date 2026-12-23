@@ -1,0 +1,25 @@
+#!/bin/sh
+# Backs up the Navidrome database. Keeps the newest $KEEP copies.
+set -e
+
+DB="$HOME/.config/navidrome/navidrome.db"
+DEST="${NAVIDROME_BACKUP_DIR:-$HOME/Documents/backups/navidrome}"
+KEEP="${NAVIDROME_BACKUP_KEEP:-14}"
+
+mkdir -p "$DEST"
+chmod 700 "$DEST"
+
+OUT="$DEST/navidrome-$(date +%Y%m%d-%H%M%S).db"
+sqlite3 "$DB" ".backup '$OUT'"
+chmod 600 "$OUT"
+
+# Check the copy before pruning old ones
+[ "$(sqlite3 "$OUT" 'PRAGMA integrity_check;')" = "ok" ] || {
+	echo "Integrity check failed for $OUT" >&2
+	exit 1
+}
+
+# Prune old backups
+ls -1t "$DEST"/navidrome-*.db | tail -n +"$((KEEP + 1))" | xargs -r rm --
+
+echo "Backup saved: $OUT"
