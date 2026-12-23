@@ -149,7 +149,8 @@ alias \
     mm="mpv --profile=music" \
     ma="mpv --profile=analyzer" \
     ae="audioedit" \
-    sca="scrcpy"
+    sca="scrcpy" \
+    naviscan="navidrome scan --configfile ~/.config/navidrome/navidrome.toml"
 
 # ---------------------------------------------------------------------------
 # 11. Personal tools — albumlog

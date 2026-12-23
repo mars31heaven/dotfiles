@@ -10,8 +10,10 @@ Address = "0.0.0.0"          # reachable from your LAN
 Port    = 4533
 
 # --- Scanning ---
-# Scheduled scans are more reliable than file watching with symlinked folders.
-Scanner.Schedule = "@every 24h"
+# Run manual scan with navidrome scan --configfile ~/.config/navidrome/navidrome.toml
+Scanner.ScanOnStartup = false   # no scan when the service starts (boot)
+Scanner.Schedule = "0"          # no scheduled scans
+Scanner.WatcherWait = "0s"      # no file watcher, so changes don't trigger scans
 
 # --- Streaming / caching ---
 TranscodingCacheSize = "500MB"
